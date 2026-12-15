@@ -352,20 +352,23 @@ html.light .card-title { background: #d0ccc4; }
       </div>
       <div class="row">
         <label class="row-label" for="audio-resampling">Resampling</label>
-        <select class="btn-action" id="audio-resampling" onchange="saveResampling()" style="max-width:65%">
+        <select class="btn-action" id="audio-resampling" onchange="audioTuningChanged()" style="max-width:65%">
           <option value="default">Default (Auto / ALSA)</option>
           <option value="hq">High Quality (32-tap sinc)</option>
         </select>
       </div>
       <div class="row">
         <label class="row-label" for="audio-samplerate">Sample rate</label>
-        <select class="btn-action" id="audio-samplerate" onchange="saveSamplerate()" style="max-width:65%">
+        <select class="btn-action" id="audio-samplerate" onchange="audioTuningChanged()" style="max-width:65%">
           <option value="auto">Auto (Native / Device)</option>
           <option value="44100">44.1 kHz (CD native)</option>
           <option value="48000">48 kHz</option>
           <option value="88200">88.2 kHz</option>
           <option value="96000">96 kHz</option>
         </select>
+      </div>
+      <div class="actions" id="resampling-actions" style="display:none">
+        <button class="btn-action full" id="resampling-save" onclick="saveAudioTuning()" disabled>Save</button>
       </div>
       <div class="row" id="resampling-msg-row" style="display:none">
         <span class="row-value" id="resampling-message" role="status" style="color:var(--txt-mid)"></span>
@@ -796,7 +799,7 @@ function applyAudio(data) {
     document.getElementById('s-audio-name').textContent = sublabel;
 
     const resEl = document.getElementById('audio-resampling');
-    if (resEl && data.resampling && !resEl.disabled) {
+    if (resEl && data.resampling && !resEl.disabled && !window.audioTuningDirty) {
       resEl.value = data.resampling;
     }
     const ratesEl = document.getElementById('s-audio-rates');
@@ -825,7 +828,7 @@ function applyAudio(data) {
           opt.textContent = base;
         }
       });
-      if (data.samplerate && !rateEl.disabled) {
+      if (data.samplerate && !rateEl.disabled && !window.audioTuningDirty) {
         rateEl.value = String(data.samplerate);
       }
     }
@@ -851,51 +854,52 @@ function audioChoiceChanged() {
   document.getElementById('audio-save').disabled = audioSaving || !document.getElementById('audio-choice').value;
 }
 
-async function saveSamplerate() {
-  const sel = document.getElementById('audio-samplerate');
-  const msgRow = document.getElementById('resampling-msg-row');
-  const msgEl = document.getElementById('resampling-message');
-  sel.disabled = true;
-  try {
-    const r = await fetch('/system/audio/samplerate', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({rate: sel.value})
-    });
-    if (!r.ok) throw new Error('Could not save sample rate');
-    const data = await r.json();
-    applyAudio(data);
-    msgRow.style.display = '';
-    msgEl.textContent = 'Saved. Applies to the next playback start.';
-  } catch (e) {
-    msgRow.style.display = '';
-    msgEl.textContent = e.message;
-  } finally {
-    sel.disabled = false;
-  }
+window.audioTuningDirty = false;
+
+function audioTuningChanged() {
+  window.audioTuningDirty = true;
+  document.getElementById('resampling-actions').style.display = '';
+  const btn = document.getElementById('resampling-save');
+  btn.disabled = false;
+  document.getElementById('resampling-msg-row').style.display = 'none';
 }
 
-async function saveResampling() {
-  const sel = document.getElementById('audio-resampling');
+async function saveAudioTuning() {
+  const resEl = document.getElementById('audio-resampling');
+  const rateEl = document.getElementById('audio-samplerate');
+  const btn = document.getElementById('resampling-save');
+  const actionsRow = document.getElementById('resampling-actions');
   const msgRow = document.getElementById('resampling-msg-row');
   const msgEl = document.getElementById('resampling-message');
-  sel.disabled = true;
+  resEl.disabled = true;
+  rateEl.disabled = true;
+  btn.disabled = true;
   try {
-    const r = await fetch('/system/audio/resampling', {
+    const r1 = await fetch('/system/audio/resampling', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({mode: sel.value})
+      body: JSON.stringify({mode: resEl.value})
     });
-    if (!r.ok) throw new Error('Could not save resampling setting');
-    const data = await r.json();
+    if (!r1.ok) throw new Error('Could not save resampling setting');
+    const r2 = await fetch('/system/audio/samplerate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({rate: rateEl.value})
+    });
+    if (!r2.ok) throw new Error('Could not save sample rate');
+    const data = await r2.json();
+    window.audioTuningDirty = false;
+    actionsRow.style.display = 'none';
     applyAudio(data);
     msgRow.style.display = '';
-    msgEl.textContent = 'Saved. Applies to the next playback start.';
+    msgEl.textContent = 'Saved.';
   } catch (e) {
     msgRow.style.display = '';
     msgEl.textContent = e.message;
+    btn.disabled = false;
   } finally {
-    sel.disabled = false;
+    resEl.disabled = false;
+    rateEl.disabled = false;
   }
 }
 

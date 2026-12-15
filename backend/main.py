@@ -1283,12 +1283,27 @@ def system_audio():
         }
 
 
+def _restart_active_playback_if_needed():
+    state = get_state()
+    if state.state in (CDState.PLAYING, CDState.PAUSED) and state.track_number > 0:
+        was_paused = state.state == CDState.PAUSED
+        try:
+            play_track(state.track_number)
+            if was_paused:
+                player.pause()
+                state.state = CDState.PAUSED
+                _schedule_broadcast()
+        except Exception as e:
+            logger.warning(f"[audio] Failed to restart playback after audio setting change: {e}")
+
+
 @app.post("/system/audio/resampling")
 def system_audio_resampling(body: dict):
     mode = body.get("mode") if isinstance(body, dict) else None
     if mode not in audio_config.VALID_RESAMPLING:
         raise HTTPException(status_code=400, detail="Invalid resampling mode")
     audio_config.set_resampling(mode)
+    _restart_active_playback_if_needed()
     return system_audio()
 
 
@@ -1298,6 +1313,7 @@ def system_audio_samplerate(body: dict):
     if rate not in audio_config.VALID_SAMPLERATES:
         raise HTTPException(status_code=400, detail="Invalid sample rate")
     audio_config.set_samplerate(rate)
+    _restart_active_playback_if_needed()
     return system_audio()
 
 
