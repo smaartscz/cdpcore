@@ -46,6 +46,13 @@ class CDPlayer:
         self._cleanup_done.set()
         self._mode, self._gap_treatment = "continuous", "mirror"
         self._disc_c2 = None
+        try:
+            import audio_config
+            self._volume = audio_config.get_volume()
+            self._muted = audio_config.get_muted()
+        except Exception:
+            self._volume = 100
+            self._muted = False
 
     def set_on_track_end(self, callback):
         self._on_track_end = callback
@@ -206,6 +213,34 @@ class CDPlayer:
         with self._start_lock:
             self._stop_mpv()
 
+    def set_volume(self, volume: int) -> int:
+        vol = max(0, min(100, int(volume)))
+        with self._lock:
+            self._volume = vol
+            running = self._mpv_running()
+        try:
+            import audio_config
+            audio_config.set_volume(vol)
+        except Exception:
+            pass
+        if running:
+            self._ipc_send(["set_property", "volume", vol])
+        return vol
+
+    def set_mute(self, muted: Optional[bool] = None) -> bool:
+        with self._lock:
+            self._muted = (not self._muted) if muted is None else bool(muted)
+            new_muted = self._muted
+            running = self._mpv_running()
+        try:
+            import audio_config
+            audio_config.set_muted(new_muted)
+        except Exception:
+            pass
+        if running:
+            self._ipc_send(["set_property", "mute", new_muted])
+        return new_muted
+
     @property
     def cold_start_pending(self):
         with self._lock:
@@ -286,10 +321,31 @@ class CDPlayer:
     def _spawn_mpv(self, cdrom_device, alsa_device):
         _IPC_SOCK.parent.mkdir(parents=True, exist_ok=True)
         _IPC_SOCK.unlink(missing_ok=True)
+        try:
+            import audio_config
+            resampling = audio_config.get_resampling()
+            samplerate = audio_config.get_samplerate()
+        except Exception:
+            resampling = "hq"
+            samplerate = "auto"
+
+        resample_args = []
+        if samplerate != "auto":
+            resample_args.append(f"--audio-samplerate={samplerate}")
+        if resampling == "hq":
+            resample_args.extend([
+                "--audio-resample-filter-size=32",
+                "--audio-resample-cutoff=0.95",
+                "--audio-resample-linear=no",
+            ])
+
         cmd = ["mpv", "--no-video", "--ao=alsa", f"--audio-device=alsa/{_aplay_device(alsa_device)}",
                "--demuxer=rawaudio", "--demuxer-rawaudio-format=s16le", "--demuxer-rawaudio-rate=44100",
                "--demuxer-rawaudio-channels=2", "--demuxer-max-bytes=352800", "--demuxer-max-back-bytes=0",
-               "--cache=yes", "--cache-secs=1", f"--input-ipc-server={_IPC_SOCK}", "--really-quiet", "-"]
+               "--cache=yes", "--cache-secs=1", f"--volume={self._volume}",
+               f"--mute={'yes' if self._muted else 'no'}",
+               *resample_args,
+               f"--input-ipc-server={_IPC_SOCK}", "--really-quiet", "-"]
         return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, bufsize=0)
 
@@ -587,6 +643,14 @@ def prev_track(alsa_device: str = ALSA_DEVICE):
     state.track_number = target
     state.track_title = next((t.title for t in state.tracks if t.number == target), f"Track {target}")
     state.elapsed      = 0
+
+
+def set_volume(volume: int) -> int:
+    return _player.set_volume(volume)
+
+
+def set_mute(muted: Optional[bool] = None) -> bool:
+    return _player.set_mute(muted)
 
 
 def eject():

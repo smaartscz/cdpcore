@@ -732,11 +732,20 @@ def _on_track_end(finished_track: int):
         state.track_title = track.title if track else f"Track {next_num}"
         state.elapsed = 0
     else:
-        logger.info("End of disc reached")
+        logger.info("End of disc reached — triggering auto-eject via API")
         state.state = CDState.LOADED
         state.track_number = 0
         state.track_title = None
         state.elapsed = 0
+        def _trigger_autoeject():
+            import urllib.request
+            try:
+                req = urllib.request.Request("http://127.0.0.1:8000/eject", method="POST")
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    logger.info("Auto-eject triggered via API (HTTP %s)", resp.status)
+            except Exception as exc:
+                logger.warning("Auto-eject API call failed: %s", exc)
+        threading.Thread(target=_trigger_autoeject, daemon=True, name="auto-eject").start()
     _schedule_broadcast()
 
 
@@ -959,6 +968,51 @@ def prev_track():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/volume")
+async def set_volume(request: Request):
+    state = get_state()
+    if state.volume is None:
+        raise HTTPException(status_code=501, detail="Volume control not supported on active output")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=422, detail="Invalid JSON payload")
+    if not isinstance(body, dict) or "volume" not in body or isinstance(body["volume"], bool):
+        raise HTTPException(status_code=422, detail="Field 'volume' (0-100) is required")
+    try:
+        vol = int(body["volume"])
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="Field 'volume' must be an integer")
+    if vol < 0 or vol > 100:
+        raise HTTPException(status_code=422, detail="Field 'volume' must be between 0 and 100")
+
+    state.volume = player.set_volume(vol)
+    _sync_player_status(state)
+    _schedule_broadcast()
+    return state.to_status_dict()
+
+
+@app.post("/mute")
+async def set_mute(request: Request):
+    state = get_state()
+    muted_arg = None
+    raw_body = await request.body()
+    if raw_body.strip():
+        try:
+            body = json.loads(raw_body)
+        except Exception:
+            raise HTTPException(status_code=422, detail="Invalid JSON payload")
+        if isinstance(body, dict) and "muted" in body and body["muted"] is not None:
+            if not isinstance(body["muted"], bool):
+                raise HTTPException(status_code=422, detail="Field 'muted' must be a boolean")
+            muted_arg = body["muted"]
+
+    state.muted = player.set_mute(muted_arg)
+    _sync_player_status(state)
+    _schedule_broadcast()
+    return state.to_status_dict()
+
+
 @app.post("/eject")
 def eject():
     state = get_state()
@@ -1104,6 +1158,18 @@ async def _load_disc_metadata():
         f"({len(state.tracks)} tracks)"
     )
 
+    if state.state == CDState.LOADED and state.tracks:
+        def _trigger_autoplay():
+            import urllib.request
+            try:
+                req = urllib.request.Request("http://127.0.0.1:8000/play", method="POST")
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    logger.info("Auto-play triggered via API (HTTP %s)", resp.status)
+            except Exception as exc:
+                logger.warning("Auto-play API call failed: %s", exc)
+
+        await loop.run_in_executor(None, _trigger_autoplay)
+
 
 # ---------------------------------------------------------------------------
 # Cover art
@@ -1173,17 +1239,66 @@ async def audio_device_change(request: Request):
     return {"ok": True, "audio_state": snapshot["audio_state"], "alsa_device": snapshot["alsa_device"]}
 
 
+def _get_supported_samplerates(alsa_device: str) -> list[int]:
+    m = re.match(r"^(?:plug)?hw:(\d+)", alsa_device or "")
+    if not m:
+        return []
+    stream_path = Path(f"/proc/asound/card{m.group(1)}/stream0")
+    try:
+        text = stream_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    rates = set()
+    in_playback = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped == "Playback:":
+            in_playback = True
+            continue
+        if stripped == "Capture:":
+            in_playback = False
+            continue
+        if in_playback and stripped.startswith("Rates:"):
+            for part in stripped.split(":", 1)[1].split(","):
+                part = part.strip()
+                if part.isdigit():
+                    rates.add(int(part))
+    return sorted(rates)
+
+
 @app.get("/system/audio")
 def system_audio():
     with _audio_lock:
         state = get_state()
+        supported_rates = _get_supported_samplerates(state.alsa_device)
         return {
             "devices": [{**d, "selected": d["id"] == state.alsa_device}
                         for d in _alsa_devices],
             "audio_state": state.audio_state,
             "preferred": audio_config.get_preferred(),
+            "resampling": audio_config.get_resampling(),
+            "samplerate": audio_config.get_samplerate(),
+            "supported_rates": supported_rates,
             "selectable": sum(bool(d.get("is_usb")) for d in _alsa_devices) > 1,
         }
+
+
+@app.post("/system/audio/resampling")
+def system_audio_resampling(body: dict):
+    mode = body.get("mode") if isinstance(body, dict) else None
+    if mode not in audio_config.VALID_RESAMPLING:
+        raise HTTPException(status_code=400, detail="Invalid resampling mode")
+    audio_config.set_resampling(mode)
+    return system_audio()
+
+
+@app.post("/system/audio/samplerate")
+def system_audio_samplerate(body: dict):
+    rate = str(body.get("rate")) if isinstance(body, dict) and body.get("rate") is not None else None
+    if rate not in audio_config.VALID_SAMPLERATES:
+        raise HTTPException(status_code=400, detail="Invalid sample rate")
+    audio_config.set_samplerate(rate)
+    return system_audio()
 
 
 @app.post("/system/audio/select")

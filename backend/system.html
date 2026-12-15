@@ -346,6 +346,30 @@ html.light .card-title { background: #d0ccc4; }
         <span class="row-label">Device</span>
         <span class="row-value" id="s-audio-name">&mdash;</span>
       </div>
+      <div class="row">
+        <span class="row-label">Supported rates</span>
+        <span class="row-value" id="s-audio-rates">&mdash;</span>
+      </div>
+      <div class="row">
+        <label class="row-label" for="audio-resampling">Resampling</label>
+        <select class="btn-action" id="audio-resampling" onchange="saveResampling()" style="max-width:65%">
+          <option value="default">Default (Auto / ALSA)</option>
+          <option value="hq">High Quality (32-tap sinc)</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="row-label" for="audio-samplerate">Sample rate</label>
+        <select class="btn-action" id="audio-samplerate" onchange="saveSamplerate()" style="max-width:65%">
+          <option value="auto">Auto (Native / Device)</option>
+          <option value="44100">44.1 kHz (CD native)</option>
+          <option value="48000">48 kHz</option>
+          <option value="88200">88.2 kHz</option>
+          <option value="96000">96 kHz</option>
+        </select>
+      </div>
+      <div class="row" id="resampling-msg-row" style="display:none">
+        <span class="row-value" id="resampling-message" role="status" style="color:var(--txt-mid)"></span>
+      </div>
       <div id="audio-selector" style="display:none">
         <div class="row">
           <label class="row-label" for="audio-choice">Preferred USB DAC</label>
@@ -771,6 +795,41 @@ function applyAudio(data) {
     stateEl.style.color = color;
     document.getElementById('s-audio-name').textContent = sublabel;
 
+    const resEl = document.getElementById('audio-resampling');
+    if (resEl && data.resampling && !resEl.disabled) {
+      resEl.value = data.resampling;
+    }
+    const ratesEl = document.getElementById('s-audio-rates');
+    const supRates = Array.isArray(data.supported_rates) ? data.supported_rates : [];
+    if (ratesEl) {
+      ratesEl.textContent = supRates.length
+        ? supRates.map(r => (r % 1000 === 0 ? (r / 1000) : (r / 1000).toFixed(1)) + ' kHz').join(', ')
+        : '—';
+    }
+    const rateEl = document.getElementById('audio-samplerate');
+    if (rateEl) {
+      const baseLabels = {
+        'auto': 'Auto (Native / Device)',
+        '44100': '44.1 kHz',
+        '48000': '48 kHz',
+        '88200': '88.2 kHz',
+        '96000': '96 kHz'
+      };
+      Array.from(rateEl.options).forEach(opt => {
+        if (opt.value === 'auto') return;
+        const hz = parseInt(opt.value, 10);
+        const base = baseLabels[opt.value] || opt.value;
+        if (supRates.length > 0) {
+          opt.textContent = supRates.includes(hz) ? base + ' (native)' : base + ' (ALSA plug)';
+        } else {
+          opt.textContent = base;
+        }
+      });
+      if (data.samplerate && !rateEl.disabled) {
+        rateEl.value = String(data.samplerate);
+      }
+    }
+
     const selector = document.getElementById('audio-selector');
     selector.style.display = data.selectable ? '' : 'none';
     if (!data.selectable) { audioChoiceDirty = false; return; }
@@ -790,6 +849,54 @@ function audioChoiceChanged() {
   audioChoiceDirty = true;
   document.getElementById('audio-message').textContent = '';
   document.getElementById('audio-save').disabled = audioSaving || !document.getElementById('audio-choice').value;
+}
+
+async function saveSamplerate() {
+  const sel = document.getElementById('audio-samplerate');
+  const msgRow = document.getElementById('resampling-msg-row');
+  const msgEl = document.getElementById('resampling-message');
+  sel.disabled = true;
+  try {
+    const r = await fetch('/system/audio/samplerate', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({rate: sel.value})
+    });
+    if (!r.ok) throw new Error('Could not save sample rate');
+    const data = await r.json();
+    applyAudio(data);
+    msgRow.style.display = '';
+    msgEl.textContent = 'Saved. Applies to the next playback start.';
+  } catch (e) {
+    msgRow.style.display = '';
+    msgEl.textContent = e.message;
+  } finally {
+    sel.disabled = false;
+  }
+}
+
+async function saveResampling() {
+  const sel = document.getElementById('audio-resampling');
+  const msgRow = document.getElementById('resampling-msg-row');
+  const msgEl = document.getElementById('resampling-message');
+  sel.disabled = true;
+  try {
+    const r = await fetch('/system/audio/resampling', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mode: sel.value})
+    });
+    if (!r.ok) throw new Error('Could not save resampling setting');
+    const data = await r.json();
+    applyAudio(data);
+    msgRow.style.display = '';
+    msgEl.textContent = 'Saved. Applies to the next playback start.';
+  } catch (e) {
+    msgRow.style.display = '';
+    msgEl.textContent = e.message;
+  } finally {
+    sel.disabled = false;
+  }
 }
 
 async function saveAudio() {

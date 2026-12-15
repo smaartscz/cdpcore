@@ -44,6 +44,8 @@ class CDPlayerState:
     c2_frames: int = 0
     c2_available: Optional[bool] = None
     read_mode: str = "continuous"
+    volume: Optional[int] = 100
+    muted: bool = False
 
     def reset(self):
         self.state = CDState.IDLE
@@ -84,12 +86,23 @@ class CDPlayerState:
             "c2_frames": self.c2_frames,
             "c2_available": self.c2_available,
             "read_mode": self.read_mode,
+            "volume": self.volume,
+            "muted": self.muted,
         }
+
+
+def _load_initial_audio_state() -> tuple[int, bool]:
+    try:
+        import audio_config
+        return audio_config.get_volume(), audio_config.get_muted()
+    except Exception:
+        return 100, False
 
 
 # Global singleton state with a lock for thread safety
 _lock = threading.Lock()
-player_state = CDPlayerState()
+_init_vol, _init_muted = _load_initial_audio_state()
+player_state = CDPlayerState(volume=_init_vol, muted=_init_muted)
 
 
 def get_state() -> CDPlayerState:
