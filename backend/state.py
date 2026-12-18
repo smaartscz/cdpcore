@@ -8,6 +8,9 @@ from typing import Optional, List
 import threading
 
 
+VALID_REPEAT_MODES = ("off", "all", "once")
+
+
 class CDState(str, Enum):
     IDLE = "idle"
     LOADED = "loaded"
@@ -46,6 +49,8 @@ class CDPlayerState:
     read_mode: str = "continuous"
     volume: Optional[int] = 100
     muted: bool = False
+    repeat_disc: str = "off"
+    repeat_track: str = "off"
 
     def reset(self):
         self.state = CDState.IDLE
@@ -64,6 +69,8 @@ class CDPlayerState:
         self.error = None
         self.read_errors = self.c2_frames = 0
         self.c2_available = None
+        self.repeat_disc = "off"
+        self.repeat_track = "off"
 
     def to_status_dict(self) -> dict:
         return {
@@ -88,6 +95,8 @@ class CDPlayerState:
             "read_mode": self.read_mode,
             "volume": self.volume,
             "muted": self.muted,
+            "repeat_disc": self.repeat_disc,
+            "repeat_track": self.repeat_track,
         }
 
 

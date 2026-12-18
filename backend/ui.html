@@ -231,13 +231,29 @@ body {
 
 .vfd-statusbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 4px 8px;
   margin-bottom: 8px;
 }
 .vfd-indicators {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.vfd-ind-sep {
+  width: 1px;
+  height: 8px;
+  background: var(--amber-dim);
+  opacity: .6;
+  flex-shrink: 0;
+}
+.vfd-ind-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .vfd-ind {
   font-size: 7.5px;
@@ -457,9 +473,23 @@ body {
   letter-spacing: .04em;
 }
 
+/* ── Accessibility utilities ────────────────────────────── */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
 /* ── Transport controls ───────────────────────────────────── */
 .controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -467,6 +497,13 @@ body {
   border-top: 1px solid var(--seam);
   border-bottom: 1px solid var(--seam);
   background: linear-gradient(180deg, #23201b 0%, #1a1813 100%);
+}
+.controls-sep {
+  width: 1px;
+  height: 24px;
+  background: var(--seam);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 .volume-bar {
   display: flex;
@@ -567,6 +604,40 @@ html.light .vol-slider { background: #a8a49c; }
   transform: translateY(1px);
 }
 .btn:disabled { opacity: .2; pointer-events: none; }
+.btn:focus-visible,
+.btn-mute:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+.btn-repeat-icon {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.btn.btn-repeat-active {
+  color: var(--amber);
+  border-color: var(--amber);
+  box-shadow:
+    0 2px 4px rgba(0,0,0,.6),
+    0 0 8px var(--amber-glow),
+    inset 0 1px 0 rgba(232,160,40,.14);
+}
+.btn.btn-repeat-active .btn-label-txt {
+  color: var(--amber);
+}
+@keyframes btn-shake {
+  0%, 100% { transform: translateX(0); }
+  20%      { transform: translateX(-3px); }
+  40%      { transform: translateX(3px); }
+  60%      { transform: translateX(-2px); }
+  80%      { transform: translateX(2px); }
+}
+.btn.btn-shake {
+  animation: btn-shake .32s ease-in-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn.btn-shake { animation: none; }
+}
 
 .btn-center {
   width: 58px; height: 44px;
@@ -784,6 +855,9 @@ html.light .vol-slider { background: #a8a49c; }
   .btn-center { width: 48px; height: 38px; }
   #footer-right { display: none; }
 }
+@media (max-width: 440px) {
+  .controls-sep { display: none; }
+}
 
 /* ── Theme toggle button ──────────────────────────────────── */
 .btn-theme {
@@ -859,6 +933,18 @@ html.light .btn {
 html.light .btn:active {
   box-shadow: 0 1px 2px rgba(0,0,0,.18), inset 0 2px 4px rgba(0,0,0,.1);
 }
+html.light .btn.btn-repeat-active {
+  color: #8a5200;
+  border-color: #b87810;
+  background: linear-gradient(180deg, #ede4d0 0%, #dfd2b4 100%);
+  box-shadow:
+    0 2px 4px rgba(0,0,0,.16),
+    0 0 6px rgba(184,120,16,.28),
+    inset 0 1px 0 rgba(255,255,255,.7);
+}
+html.light .btn.btn-repeat-active .btn-label-txt {
+  color: #8a5200;
+}
 html.light .tracklist-header { border-top-color: var(--seam); }
 html.light .tracklist-header:active { background: #bcb8b0; }
 html.light .track-row        { border-top-color: #c0bcb4; }
@@ -925,6 +1011,18 @@ html.light .face-footer {
             <span class="vfd-ind vfd-ind-play"  id="ind-play">PLAY</span>
             <span class="vfd-ind vfd-ind-pause" id="ind-pause">PAUSE</span>
             <span class="vfd-ind vfd-ind-stop"  id="ind-stop">STOP</span>
+            <span class="vfd-ind-sep" aria-hidden="true"></span>
+            <span class="vfd-ind-group">
+              <span class="vfd-ind" id="ind-rep-disc">REP CD</span>
+              <span class="vfd-ind" id="ind-rep-disc-all">ALL</span>
+              <span class="vfd-ind" id="ind-rep-disc-once">1×</span>
+            </span>
+            <span class="vfd-ind-sep" aria-hidden="true"></span>
+            <span class="vfd-ind-group">
+              <span class="vfd-ind" id="ind-rep-track">REP TRK</span>
+              <span class="vfd-ind" id="ind-rep-track-all">ALL</span>
+              <span class="vfd-ind" id="ind-rep-track-once">1×</span>
+            </span>
           </div>
           <div class="vfd-state-pill">
             <div class="vfd-pulse" id="vfd-pulse"></div>
@@ -997,6 +1095,30 @@ html.light .face-footer {
     </button>
     <button class="btn" id="btn-eject">
       <div class="btn-label"><span>⏏</span><span class="btn-label-txt">Eject</span></div>
+    </button>
+    <div class="controls-sep" aria-hidden="true"></div>
+    <button type="button" class="btn" id="btn-repeat-disc" disabled aria-pressed="false" title="Repeat CD: Off (click for All)">
+      <div class="btn-label">
+        <svg class="btn-repeat-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="17 1 21 5 17 9"></polyline>
+          <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+          <polyline points="7 23 3 19 7 15"></polyline>
+          <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+        </svg>
+        <span class="btn-label-txt" id="btn-repeat-disc-txt">Rep CD</span><span class="visually-hidden" id="btn-repeat-disc-sr"> (off)</span>
+      </div>
+    </button>
+    <button type="button" class="btn" id="btn-repeat-track" disabled aria-pressed="false" title="Repeat Track: Off (click for All)">
+      <div class="btn-label">
+        <svg class="btn-repeat-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="17 1 21 5 17 9"></polyline>
+          <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+          <polyline points="7 23 3 19 7 15"></polyline>
+          <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+          <path d="M11 10.5l1.5-1.5v6"></path>
+        </svg>
+        <span class="btn-label-txt" id="btn-repeat-track-txt">Rep Trk</span><span class="visually-hidden" id="btn-repeat-track-sr"> (off)</span>
+      </div>
     </button>
   </div>
 
@@ -1136,6 +1258,34 @@ function renderTracklist() {
     tracks.length ? tracks.length + ' · ' + totalTime(tracks) : '—';
 }
 
+/* ── Repeat mode helpers ─────────────────────────────────── */
+const REPEAT_CYCLE = ['off', 'all', 'once'];
+function nextRepeatMode(cur) {
+  const idx = REPEAT_CYCLE.indexOf(cur);
+  return REPEAT_CYCLE[(idx + 1) % REPEAT_CYCLE.length];
+}
+const REPEAT_DISC_CFG = {
+  off:  { label: 'Rep CD', sr: ' (off)',                       title: 'Repeat CD: Off (click for All)' },
+  all:  { label: 'CD All', sr: ' (repeat disc continuously)',  title: 'Repeat CD: All (click for 1\u00d7)' },
+  once: { label: 'CD 1\u00d7', sr: ' (repeat disc once)',      title: 'Repeat CD: 1\u00d7 (click for Off)' },
+};
+const REPEAT_TRACK_CFG = {
+  off:  { label: 'Rep Trk', sr: ' (off)',                       title: 'Repeat Track: Off (click for All)' },
+  all:  { label: 'Trk All', sr: ' (repeat track continuously)', title: 'Repeat Track: All (click for 1\u00d7)' },
+  once: { label: 'Trk 1\u00d7', sr: ' (repeat track once)',     title: 'Repeat Track: 1\u00d7 (click for Off)' },
+};
+function updateRepeatButton(btnId, txtId, srId, mode, cfg, disabled) {
+  const m = REPEAT_CYCLE.includes(mode) ? mode : 'off';
+  const info = cfg[m];
+  const btn = document.getElementById(btnId);
+  btn.disabled = disabled;
+  btn.classList.toggle('btn-repeat-active', m !== 'off');
+  btn.setAttribute('aria-pressed', m !== 'off' ? 'true' : 'false');
+  btn.title = info.title;
+  document.getElementById(txtId).textContent = info.label;
+  document.getElementById(srId).textContent = info.sr;
+}
+
 /* ── VFD ─────────────────────────────────────────────────── */
 function setInd(id, on) {
   document.getElementById(id).classList.toggle('on', on);
@@ -1152,6 +1302,16 @@ function updateVfd(s) {
   setInd('ind-play',  playing);
   setInd('ind-pause', paused);
   setInd('ind-stop',  !active);
+
+  const repDisc = s.repeat_disc || 'off';
+  setInd('ind-rep-disc',      repDisc !== 'off');
+  setInd('ind-rep-disc-all',  repDisc === 'all');
+  setInd('ind-rep-disc-once', repDisc === 'once');
+
+  const repTrack = s.repeat_track || 'off';
+  setInd('ind-rep-track',      repTrack !== 'off');
+  setInd('ind-rep-track-all',  repTrack === 'all');
+  setInd('ind-rep-track-once', repTrack === 'once');
 
   const pulse = document.getElementById('vfd-pulse');
   pulse.className = 'vfd-pulse' + (playing ? ' playing' : paused ? ' paused' : '');
@@ -1199,6 +1359,18 @@ function updateVfd(s) {
       : '-- / --';
 }
 
+function shakeButton(id) {
+  const btn = document.getElementById(id);
+  btn.classList.remove('btn-shake');
+  void btn.offsetWidth;
+  btn.classList.add('btn-shake');
+}
+['btn-repeat-disc', 'btn-repeat-track'].forEach((id) => {
+  document.getElementById(id).addEventListener('animationend', (e) => {
+    e.currentTarget.classList.remove('btn-shake');
+  });
+});
+
 /* ── State rendering ─────────────────────────────────────── */
 async function applyState(s) {
   try {
@@ -1206,6 +1378,8 @@ async function applyState(s) {
     const discChanged  = s.disc_id       !== state.disc_id;
     if (discChanged) { coverUrl = null; coverLoaded = false; }
     const trackChanged = s.track_number  !== state.track_number;
+    const prevRepDisc  = state.repeat_disc  || 'off';
+    const prevRepTrack = state.repeat_track || 'off';
     state = s;
 
     const playing  = s.state === 'playing';
@@ -1256,6 +1430,14 @@ async function applyState(s) {
     document.getElementById('btn-prev').disabled = !active;
     document.getElementById('btn-next').disabled = !active;
     document.getElementById('btn-stop').disabled = !active;
+    updateRepeatButton('btn-repeat-disc', 'btn-repeat-disc-txt', 'btn-repeat-disc-sr', s.repeat_disc, REPEAT_DISC_CFG, !hasDisc);
+    updateRepeatButton('btn-repeat-track', 'btn-repeat-track-txt', 'btn-repeat-track-sr', s.repeat_track, REPEAT_TRACK_CFG, !hasDisc);
+    if (prevRepDisc !== 'off' && s.repeat_disc === 'off' && s.repeat_track !== 'off') {
+      shakeButton('btn-repeat-disc');
+    }
+    if (prevRepTrack !== 'off' && s.repeat_track === 'off' && s.repeat_disc !== 'off') {
+      shakeButton('btn-repeat-track');
+    }
 
     /* Volume & Mute */
     const volBar = document.getElementById('volume-bar');
@@ -1389,6 +1571,12 @@ document.getElementById('btn-prev').addEventListener('click', () => api('POST', 
 document.getElementById('btn-next').addEventListener('click', () => api('POST', '/next'));
 document.getElementById('btn-stop').addEventListener('click', () => api('POST', '/stop'));
 document.getElementById('btn-eject').addEventListener('click', () => api('POST', '/eject'));
+document.getElementById('btn-repeat-disc').addEventListener('click', () => {
+  apiJson('/repeat', { repeat_disc: nextRepeatMode(state.repeat_disc) });
+});
+document.getElementById('btn-repeat-track').addEventListener('click', () => {
+  apiJson('/repeat', { repeat_track: nextRepeatMode(state.repeat_track) });
+});
 
 async function apiJson(path, payload) {
   try {

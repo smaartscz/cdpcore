@@ -648,6 +648,8 @@ CDPcore exposes a REST API and WebSocket interface, enabling integration with ex
 | POST | `/stop` | Stop playback |
 | POST | `/next` | Next track |
 | POST | `/prev` | Previous track within 5 s; restart current track after 5 s |
+| GET | `/repeat` | Current repeat settings (`repeat_disc`, `repeat_track`) |
+| POST | `/repeat` | Set repeat mode (`{"repeat_disc": "off"\|"all"\|"once", "repeat_track": "off"\|"all"\|"once"}`) |
 | POST | `/eject` | Stop and eject disc |
 | GET | `/cover` | Cover art image (JPEG, cached locally) |
 | GET | `/devices` | List ALSA devices with card_id, optional usb_id and auto-selection info |
@@ -702,9 +704,14 @@ CDPcore exposes a REST API and WebSocket interface, enabling integration with ex
   "c2_frames":    0,
   "c2_available": true,
   "read_mode":    "continuous",
+  "repeat_disc":  "off",
+  "repeat_track": "off",
   "error":        null
 }
 ```
+
+- `repeat_disc` - disc repeat mode: `off`, `all` (repeat whole CD continuously), or `once` (repeat whole CD once, then reset to `off`). Resets to `off` on eject or disc swap
+- `repeat_track` - track repeat mode: `off`, `all` (repeat current track continuously), or `once` (repeat current track once, then reset to `off`). Resets to `off` on eject or disc swap. Note: `repeat_disc` and `repeat_track` are mutually exclusive — enabling any active mode (`all` or `once`) on one automatically turns the other `off` (sending both as active in a single `POST /repeat` returns HTTP 422)
 
 - `read_errors` - frames treated as unreadable in this segment, including guard frames; zero when clean
 - `c2_frames` - frames carrying C2-flagged bytes, counted separately from muted frames
