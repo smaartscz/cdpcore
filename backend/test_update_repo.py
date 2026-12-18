@@ -77,11 +77,16 @@ class UpdateRepoTests(unittest.TestCase):
         self.assertEqual(resp.json()["repo"], "smaartscz/cdpcore")
 
     def test_updater_script_uses_fork_and_lf_endings(self):
-        script = Path(__file__).resolve().parent.parent / "system" / "cdpcore-update"
+        repo_root = Path(__file__).resolve().parent.parent
+        script = repo_root / "system" / "cdpcore-update"
         raw = script.read_bytes()
         self.assertNotIn(b"\r", raw, "system/cdpcore-update must use LF line endings")
         text = raw.decode("utf-8")
         self.assertIn('DEFAULT_RELEASE_REPO="smaartscz/cdpcore"', text)
+        self.assertIn('cdpcore-extension', text)
+        self.assertIn('printf \'%s\\n\' "${TAG#v}" > "$INSTALL_DIR/backend/VERSION"', text)
+        install_raw = (repo_root / "install.sh").read_bytes()
+        self.assertNotIn(b"\r", install_raw, "install.sh must use LF line endings")
 
 
 if __name__ == "__main__":

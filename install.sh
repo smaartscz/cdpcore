@@ -70,9 +70,11 @@ echo "==> Creating cache directory: $CACHE_DIR"
 mkdir -p "$CACHE_DIR"
 chown "$SERVICE_USER:$SERVICE_USER" "$CACHE_DIR"
 
-echo "==> Preparing admin-auth config directory"
-CONFIG_DIR="/home/$SERVICE_USER/.config/cdpcore-backend"
-install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$CONFIG_DIR"
+echo "==> Preparing config directories"
+CONFIG_ROOT="/home/$SERVICE_USER/.config"
+install -d -m 0755 -o "$SERVICE_USER" -g "$SERVICE_USER" "$CONFIG_ROOT"
+install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$CONFIG_ROOT/cdpcore-backend"
+install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$CONFIG_ROOT/cdpcore-extension"
 
 echo "==> Configuring sudo permissions for system management"
 install -m 440 "$SCRIPT_DIR/system/cdpcore-sudoers" /etc/sudoers.d/cdpcore
