@@ -167,7 +167,11 @@ fi
 
 json_status installing "version=$TAG"
 rsync -a --delete "$SOURCE_DIR/backend/" "$INSTALL_DIR/backend/"
+printf '%s\n' "${TAG#v}" > "$INSTALL_DIR/backend/VERSION"
 rsync -a --delete --exclude 'node_modules/' "$SOURCE_DIR/extension/" "$INSTALL_DIR/extension/"
+
+install -d -m 0755 -o "$SERVICE_USER" -g "$SERVICE_USER" "/home/$SERVICE_USER/.config"
+install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "/home/$SERVICE_USER/.config/cdpcore-extension"
 
 install -m 0755 -o root -g root "$SOURCE_DIR/system/cdpcore-update" /usr/local/bin/cdpcore-update
 install -m 0644 -o root -g root "$SOURCE_DIR/system/cdpcore-update.service" /etc/systemd/system/cdpcore-update.service
@@ -187,9 +191,10 @@ fi
 chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR"
 
 json_status restarting "version=$TAG"
-systemctl restart cdpcore-extension
-if ! wait_service_active cdpcore-extension; then
-    fail_update "extension failed to start"
+if systemctl is-enabled --quiet cdpcore-extension || systemctl is-active --quiet cdpcore-extension; then
+    if ! systemctl restart cdpcore-extension || ! wait_service_active cdpcore-extension; then
+        fail_update "extension failed to start"
+    fi
 fi
 RESTORE_READY=0
 json_status success "version=$TAG"

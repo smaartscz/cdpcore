@@ -1063,7 +1063,10 @@ async function refreshUpdateStatus() {
     const color = phase === 'failed' ? 'var(--red)' :
                   phase === 'success' ? 'var(--green)' :
                   phase === 'idle' ? 'var(--txt-hi)' : 'var(--amber)';
-    setUpdateStatus(updatePhaseLabel(phase), color);
+    const statusText = phase === 'failed' && d.error
+      ? `Failed: ${d.error}`
+      : updatePhaseLabel(phase);
+    setUpdateStatus(statusText, color);
     if (d.version) document.getElementById('upd-latest').textContent = d.version;
     return d;
   } catch {
