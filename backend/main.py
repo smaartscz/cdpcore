@@ -118,7 +118,7 @@ __version__ = _read_version()
 _CACHE_DIR = Path(os.environ.get("CD_CACHE_DIR", "/var/cache/cd-player"))
 _UPDATE_REQUEST_FILE = _CACHE_DIR / "update_request.json"
 _UPDATE_STATUS_FILE = _CACHE_DIR / "update_status.json"
-_DEFAULT_RELEASE_REPO = "ccarrascoc85/cdpcore"
+_DEFAULT_RELEASE_REPO = "smaartscz/cdpcore"
 
 
 def _release_repo_from_env() -> str:
@@ -1690,6 +1690,16 @@ def _latest_release() -> dict:
     try:
         with httpx.Client(timeout=6.0, headers={"User-Agent": "CDPcore"}) as client:
             response = client.get(_LATEST_RELEASE_URL)
+            if response.status_code == 404:
+                return {
+                    "current": __version__,
+                    "latest": None,
+                    "update_available": False,
+                    "notes_url": None,
+                    "published_at": None,
+                    "reachable": True,
+                    "repo": _RELEASE_REPO,
+                }
             response.raise_for_status()
             data = response.json()
     except Exception as e:
@@ -1701,6 +1711,7 @@ def _latest_release() -> dict:
             "notes_url": None,
             "published_at": None,
             "reachable": False,
+            "repo": _RELEASE_REPO,
         }
 
     tag = str(data.get("tag_name") or "").strip()
@@ -1711,6 +1722,7 @@ def _latest_release() -> dict:
         "notes_url": data.get("html_url"),
         "published_at": data.get("published_at"),
         "reachable": True,
+        "repo": _RELEASE_REPO,
     }
 
 
