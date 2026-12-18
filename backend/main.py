@@ -33,7 +33,7 @@ import metadata
 import player
 import playback_config
 import cdda_source
-from state import CDState, CDPlayerState, TrackInfo, get_state
+from state import CDState, CDPlayerState, TrackInfo, VALID_REPEAT_MODES, get_state
 
 logging.basicConfig(
     level=logging.INFO,
@@ -641,6 +641,8 @@ async def _disc_monitor():
                         await loop.run_in_executor(None, player.stop)
                     except Exception as e:
                         logger.warning(f"Stop before disc swap failed: {e}")
+                    state.repeat_disc = "off"
+                    state.repeat_track = "off"
                 state.state = CDState.LOADED
                 state.loading = True
                 await _load_disc_metadata()
@@ -712,16 +714,45 @@ def _on_disc_error():
     _schedule_broadcast()
 
 
+def _call_local_api(path: str, action_label: str) -> None:
+    """Trigger a local REST API POST asynchronously to avoid holding player locks."""
+    def _go():
+        import urllib.request
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:8000{path}", method="POST")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                logger.info("%s triggered via API (HTTP %s)", action_label, resp.status)
+        except Exception as exc:
+            logger.warning("%s API call failed: %s", action_label, exc)
+    threading.Thread(target=_go, daemon=True, name="repeat-api").start()
+
+
 def _on_track_end(finished_track: int):
     """
     Called by player when a track ends.
 
     mpv advances through tracks automatically, so for mid-disc track changes
     we only update state (no player.play() call — mpv is already playing the
-    next track).  For end-of-disc we set state back to LOADED.
+    next track).  When repeat modes are active, playback restarts via the
+    local REST API (/play/{n} or /play); otherwise end-of-disc triggers
+    auto-eject via /eject.
     """
     state = get_state()
     if state.state != CDState.PLAYING:
+        return
+    if state.repeat_track in ("all", "once"):
+        if state.repeat_track == "once":
+            state.repeat_track = "off"
+            logger.info("Track %s ended — repeating track once via API", finished_track)
+        else:
+            logger.info("Track %s ended — repeating track continuously via API", finished_track)
+        player.stop()
+        state.track_number = finished_track
+        track = next((t for t in state.tracks if t.number == finished_track), None)
+        state.track_title = track.title if track else f"Track {finished_track}"
+        state.elapsed = 0
+        _call_local_api(f"/play/{finished_track}", f"Repeat track {finished_track}")
+        _schedule_broadcast()
         return
     ps = player.get_player_status()
     if ps.get("state") == "play":
@@ -731,21 +762,25 @@ def _on_track_end(finished_track: int):
         track = next((t for t in state.tracks if t.number == next_num), None)
         state.track_title = track.title if track else f"Track {next_num}"
         state.elapsed = 0
+    elif state.repeat_disc in ("all", "once"):
+        if state.repeat_disc == "once":
+            state.repeat_disc = "off"
+            logger.info("End of disc reached — repeating disc once via API")
+        else:
+            logger.info("End of disc reached — repeating disc continuously via API")
+        first_num = state.tracks[0].number if state.tracks else 1
+        state.track_number = first_num
+        first_track = next((t for t in state.tracks if t.number == first_num), None)
+        state.track_title = first_track.title if first_track else f"Track {first_num}"
+        state.elapsed = 0
+        _call_local_api("/play", "Repeat disc")
     else:
         logger.info("End of disc reached — triggering auto-eject via API")
         state.state = CDState.LOADED
         state.track_number = 0
         state.track_title = None
         state.elapsed = 0
-        def _trigger_autoeject():
-            import urllib.request
-            try:
-                req = urllib.request.Request("http://127.0.0.1:8000/eject", method="POST")
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    logger.info("Auto-eject triggered via API (HTTP %s)", resp.status)
-            except Exception as exc:
-                logger.warning("Auto-eject API call failed: %s", exc)
-        threading.Thread(target=_trigger_autoeject, daemon=True, name="auto-eject").start()
+        _call_local_api("/eject", "Auto-eject")
     _schedule_broadcast()
 
 
@@ -802,7 +837,7 @@ def _sync_player_status(state: CDPlayerState):
         state.state = CDState.PLAYING
     elif ps_state == "pause":
         state.state = CDState.PAUSED
-    elif ps_state == "stop" and state.state == CDState.PLAYING:
+    elif ps_state == "stop" and state.state == CDState.PLAYING and not ps.get("finishing"):
         state.state = CDState.LOADED
 
     # Physical audio track numbers can have gaps where data tracks are omitted.
@@ -867,13 +902,14 @@ def play_from_start():
 
         # Set state before calling play() — play() blocks during mpv spin-up
         # so polls during that window must already show the correct track.
+        first_num = state.tracks[0].number if state.tracks else 1
         state.state        = CDState.PLAYING
-        state.track_number = 1
+        state.track_number = first_num
         state.elapsed      = 0
         state.error        = None
         if state.tracks:
             state.track_title = state.tracks[0].title
-        player.play(1, len(state.tracks), alsa_device=state.alsa_device)
+        player.play(first_num, len(state.tracks), alsa_device=state.alsa_device)
         _schedule_broadcast()
         return {"ok": True}
     except player.DriveStallError:
@@ -888,7 +924,8 @@ def play_track(track_number: int):
     state = get_state()
     if state.state == CDState.IDLE:
         raise HTTPException(status_code=409, detail="No disc loaded")
-    if state.tracks and not (1 <= track_number <= len(state.tracks)):
+    matched = next((t for t in state.tracks if t.number == track_number), None)
+    if state.tracks and matched is None:
         raise HTTPException(status_code=400, detail=f"Track {track_number} out of range")
     # Re-enumerate devices now (see /play): avoids a stale audio_state letting a
     # vanished DAC through, and broadcasts so the UI can surface "NO DAC".
@@ -903,8 +940,7 @@ def play_track(track_number: int):
         state.track_number = track_number
         state.elapsed      = 0
         state.error        = None
-        if state.tracks and 1 <= track_number <= len(state.tracks):
-            state.track_title = state.tracks[track_number - 1].title
+        state.track_title  = matched.title if matched else f"Track {track_number}"
         player.play(track_number, len(state.tracks), alsa_device=state.alsa_device)
         _schedule_broadcast()
         return {"ok": True}
@@ -1008,6 +1044,57 @@ async def set_mute(request: Request):
             muted_arg = body["muted"]
 
     state.muted = player.set_mute(muted_arg)
+    _sync_player_status(state)
+    _schedule_broadcast()
+    return state.to_status_dict()
+
+
+@app.get("/repeat")
+def get_repeat():
+    state = get_state()
+    return {
+        "repeat_disc": state.repeat_disc,
+        "repeat_track": state.repeat_track,
+    }
+
+
+@app.post("/repeat")
+async def set_repeat(request: Request):
+    state = get_state()
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=422, detail="Invalid JSON payload")
+    allowed = {"repeat_disc", "repeat_track"}
+    if not isinstance(body, dict) or not body or set(body) - allowed:
+        raise HTTPException(
+            status_code=422,
+            detail="Supply 'repeat_disc' and/or 'repeat_track' (off, all, once)",
+        )
+    for key, value in body.items():
+        if not isinstance(value, str) or value not in VALID_REPEAT_MODES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Field '{key}' must be one of: {', '.join(VALID_REPEAT_MODES)}",
+            )
+    if (
+        "repeat_disc" in body
+        and "repeat_track" in body
+        and body["repeat_disc"] != "off"
+        and body["repeat_track"] != "off"
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Cannot enable repeat_disc and repeat_track simultaneously",
+        )
+    if "repeat_disc" in body:
+        state.repeat_disc = body["repeat_disc"]
+        if state.repeat_disc != "off" and "repeat_track" not in body and state.repeat_track != "off":
+            state.repeat_track = "off"
+    if "repeat_track" in body:
+        state.repeat_track = body["repeat_track"]
+        if state.repeat_track != "off" and "repeat_disc" not in body and state.repeat_disc != "off":
+            state.repeat_disc = "off"
     _sync_player_status(state)
     _schedule_broadcast()
     return state.to_status_dict()

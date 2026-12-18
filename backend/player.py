@@ -38,6 +38,7 @@ class CDPlayer:
         self._toc, self._plan = None, []
         self._current_track = self._total_tracks = 0
         self._paused = self._starting = self._cold_start_pending = False
+        self._finishing = False
         self._mpv_generation = self._request_revision = 0
         self._track_elapsed = self._track_start = self._segment_started = 0.0
         self._last_pos = self._startup_error = None
@@ -290,6 +291,9 @@ class CDPlayer:
                     logger.info("cdda: first audio after %.2fs", time.monotonic() - self._segment_started)
                 self._starting, self._cold_start_pending = False, False
         for previous in callbacks:
+            with self._lock:
+                if generation != self._mpv_generation:
+                    break
             if self._on_track_end:
                 self._on_track_end(previous)
 
@@ -309,6 +313,7 @@ class CDPlayer:
                     "c2_frames": stats.get("c2_frames", 0),
                     "c2_available": reader.c2_available if reader else None,
                     "read_mode": self._mode, "gap_treatment": self._gap_treatment,
+                    "finishing": self._finishing or (not running and self._mpv_proc is not None),
                     "error": "drive_stalled" if isinstance(self._startup_error, DriveStallError) else None}
 
     def _mpv_running(self):
@@ -440,14 +445,19 @@ class CDPlayer:
             with self._lock:
                 if generation != self._mpv_generation:
                     return
-            if last is not None:
-                self._stop_mpv()
-                if self._on_track_end:
-                    self._on_track_end(last)
-            elif self._on_disc_error:
-                self._on_disc_error()
-            else:
-                self._stop_mpv()
+                self._finishing = True
+            try:
+                if last is not None:
+                    self._stop_mpv()
+                    if self._on_track_end:
+                        self._on_track_end(last)
+                elif self._on_disc_error:
+                    self._on_disc_error()
+                else:
+                    self._stop_mpv()
+            finally:
+                with self._lock:
+                    self._finishing = False
 
     def _report_stall(self, generation):
         with self._start_lock:
