@@ -529,6 +529,10 @@ html.light .card-title { background: #d0ccc4; }
         <span class="row-value" id="upd-current">-</span>
       </div>
       <div class="row">
+        <span class="row-label">Repository</span>
+        <span class="row-value" id="upd-repo">-</span>
+      </div>
+      <div class="row">
         <span class="row-label">Latest release</span>
         <span class="row-value" id="upd-latest">Not checked</span>
       </div>
@@ -999,7 +1003,8 @@ async function checkUpdates(showToast = true) {
     if (!r.ok) throw new Error('check failed');
     const d = await r.json();
     document.getElementById('upd-current').textContent = d.current || '-';
-    document.getElementById('upd-latest').textContent = d.latest || '-';
+    document.getElementById('upd-repo').textContent = d.repo || '-';
+    document.getElementById('upd-latest').textContent = d.latest || (d.reachable ? 'None' : '-');
 
     const notesRow = document.getElementById('upd-notes-row');
     const notes = document.getElementById('upd-notes');
@@ -1014,6 +1019,8 @@ async function checkUpdates(showToast = true) {
     applyBtn.disabled = !updateAvailable;
     if (!d.reachable) {
       setUpdateStatus('Offline - update check unavailable', 'var(--red)');
+    } else if (!d.latest) {
+      setUpdateStatus('No releases published', 'var(--txt-mid)');
     } else if (updateAvailable) {
       setUpdateStatus('Update available', 'var(--amber)');
     } else {

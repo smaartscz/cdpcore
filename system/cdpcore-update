@@ -8,7 +8,7 @@ REQUEST_FILE="$CACHE_DIR/update_request.json"
 STATUS_FILE="$CACHE_DIR/update_status.json"
 INSTALL_DIR="/opt/cdpcore"
 SERVICE_USER="cdplayer"
-DEFAULT_RELEASE_REPO="ccarrascoc85/cdpcore"
+DEFAULT_RELEASE_REPO="smaartscz/cdpcore"
 RELEASE_REPO="${CDPCORE_RELEASE_REPO:-$DEFAULT_RELEASE_REPO}"
 REPO_TARBALL_BASE="https://codeload.github.com/${RELEASE_REPO}/tar.gz/refs/tags"
 
