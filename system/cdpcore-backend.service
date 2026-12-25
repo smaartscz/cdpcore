@@ -22,6 +22,14 @@ Environment=CDPCORE_RELEASE_REPO=
 # "off" = explicit opt-out for self-managed private installs.
 Environment=CDPCORE_ADMIN_AUTH=pin
 
+# Optional CSP frame-ancestors allowlist for embedding the WebUI in an iframe
+# (e.g. Home Assistant dashboard). Unset defaults to 'none' with
+# X-Frame-Options: DENY. Prefer overriding via a systemd drop-in:
+#   /etc/systemd/system/cdpcore-backend.service.d/frame-ancestors.conf
+#   [Service]
+#   Environment="CDPCORE_FRAME_ANCESTORS='self' http://homeassistant.local http://192.168.1.10"
+# Environment=CDPCORE_FRAME_ANCESTORS='none'
+
 ExecStart=/opt/cdpcore/venv/bin/uvicorn main:app     --host 0.0.0.0     --port 8000     --workers 1     --log-level info     --no-access-log
 
 Restart=always

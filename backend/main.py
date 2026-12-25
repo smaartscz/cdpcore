@@ -155,23 +155,43 @@ def _value_error_handler(request: Request, exc: ValueError):
 # (clickjacking, MIME sniffing, referrer leakage) without breaking the UI.
 # Cover art comes from third-party HTTPS hosts (Cover Art Archive, iTunes),
 # so img-src must allow `https:`.
-_CSP = (
-    "default-src 'self'; "
-    "img-src 'self' data: https:; "
-    "style-src 'self' 'unsafe-inline'; "
-    "script-src 'self' 'unsafe-inline'; "
-    "connect-src 'self' ws: wss:; "
-    "frame-ancestors 'none'; "
-    "base-uri 'self'; "
-    "form-action 'self'"
-)
+def _frame_ancestors_from_env() -> str:
+    raw = (os.environ.get("CDPCORE_FRAME_ANCESTORS") or "").strip()
+    if not raw:
+        return "'none'"
+    if any(ch in raw for ch in "\r\n;"):
+        logging.getLogger("cd_player").warning(
+            f"Invalid CDPCORE_FRAME_ANCESTORS={raw!r}; using 'none'"
+        )
+        return "'none'"
+    return raw
+
+
+def _build_csp(frame_ancestors: str) -> str:
+    return (
+        "default-src 'self'; "
+        "img-src 'self' data: https:; "
+        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "connect-src 'self' ws: wss:; "
+        f"frame-ancestors {frame_ancestors}; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+
+
+_FRAME_ANCESTORS = _frame_ancestors_from_env()
+_CSP = _build_csp(_FRAME_ANCESTORS)
 
 
 @app.middleware("http")
 async def _security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
+    if _FRAME_ANCESTORS == "'none'":
+        response.headers["X-Frame-Options"] = "DENY"
+    elif _FRAME_ANCESTORS == "'self'":
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "same-origin"
     response.headers["Content-Security-Policy"] = _CSP
     return response
