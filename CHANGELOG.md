@@ -16,6 +16,32 @@ Deployed appliances track tagged releases, not the `main` branch HEAD.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-29
+
+### Added
+
+- Synced upstream `ccarrascoc85/cdpcore` **v1.7.0** (`899b3db`) into the fork:
+  - Optional **Play on insertion** (`autoplay`, off by default) in **System → CD Drive → Advanced playback**.
+  - DAC wake-up silence warm-up before playback starts and full 2-second reserve wait.
+  - **Power** supply monitoring (`LOW POWER` VFD marker) and **Playback incidents** diagnostics under **CD Drive**.
+  - Stop playback cleanly when the active USB DAC disappears; `NO DRIVE` and `DAC ERROR` VFD indicators.
+  - Keep the optical tray unlocked while a disc is loaded so physical eject acts immediately.
+  - Cover art iTunes fallback when Cover Art Archive has no image; discard late metadata after disc removal.
+  - WebSocket self-healing watchdog (2 s check / 5 s silence reconnect) and race-safe end-of-disc sync.
+
+### Preserved (fork features)
+
+- Dual-scope Repeat mode (`repeat_disc` & `repeat_track`, mutual exclusion, VFD indicators, shake feedback).
+- Auto-eject at end of disc when Repeat is `off`.
+- Persistent volume / mute API & WebUI, plus audio resampling and sample rate tuning.
+- Self-updater targeting `smaartscz/cdpcore` with extension config dir creation and `VERSION` sync.
+- Configurable CSP `frame-ancestors` for iframe embedding.
+
+### Changed
+
+- Bumped `backend/VERSION` to `1.9.0` (following fork release `v1.8.2`).
+- Replaced the hardcoded `_trigger_autoplay()` HTTP call with upstream's configurable **Play on insertion** setting.
+
 ## [1.7.0] - 2026-12-25
 
 ### Added
