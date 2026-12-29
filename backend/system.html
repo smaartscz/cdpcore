@@ -125,6 +125,8 @@ body {
   border-radius: 4px;
   overflow: hidden;
 }
+/* A folded block at the foot of a card: its bar closes the card. */
+.card > details:last-child:not([open]) > summary.card-title { border-bottom: none; }
 .card-title {
   padding: 5px 12px 4px;
   background: #1c1a15;
@@ -320,6 +322,34 @@ html.light .card-title { background: #d0ccc4; }
         <span class="row-label">Uptime</span>
         <span class="row-value amber" id="s-uptime">—</span>
       </div>
+      <details id="card-power">
+        <summary class="card-title" style="cursor:pointer">
+          <span style="display:inline-flex;align-items:center;justify-content:space-between;width:calc(100% - 18px);vertical-align:middle">
+            <span>Power</span>
+            <span style="display:inline-flex;align-items:center;letter-spacing:.08em">
+              <span class="dot dot-unkn" id="dot-power"></span><span id="pw-summary">—</span>
+            </span>
+          </span>
+        </summary>
+        <div class="row">
+          <span class="row-label">Low voltage events</span>
+          <span class="row-value" id="pw-events">—</span>
+        </div>
+        <div class="row" id="pw-last-row" style="display:none">
+          <span class="row-label">Last low voltage</span>
+          <span class="row-value amber" id="pw-last">—</span>
+        </div>
+        <div class="row" id="pw-play-row" style="display:none">
+          <span class="row-label">During playback</span>
+          <span class="row-value" id="pw-play">—</span>
+        </div>
+        <p style="padding:10px 12px;font-size:11px;color:var(--txt-mid)">
+          The supply of the Raspberry Pi, measured once a second; a shorter drop can be
+          missed. The drive, hub and DAC have no sensor: when their power is short it
+          shows as playback incidents, under CD Drive. Counters start when the player
+          starts.
+        </p>
+      </details>
     </div>
 
     <!-- Drive -->
@@ -333,6 +363,69 @@ html.light .card-title { background: #d0ccc4; }
         <span class="row-label">Minimum read speed</span>
         <span class="row-value" id="s-drive-speed">—</span>
       </div>
+      <details id="playback-incidents">
+        <summary class="card-title" style="cursor:pointer">
+          <span style="display:inline-flex;align-items:center;justify-content:space-between;width:calc(100% - 18px);vertical-align:middle">
+            <span>Playback incidents</span>
+            <span id="pi-total" style="letter-spacing:.08em">—</span>
+          </span>
+        </summary>
+        <div class="row">
+          <span class="row-label">Drive stalls</span>
+          <span class="row-value" id="pw-stalls">—</span>
+        </div>
+        <div class="row">
+          <span class="row-label">Drive lost</span>
+          <span class="row-value" id="pw-drive-lost">—</span>
+        </div>
+        <div class="row">
+          <span class="row-label">DAC lost</span>
+          <span class="row-value" id="pw-dac-lost">—</span>
+        </div>
+        <p style="padding:10px 12px;font-size:11px;color:var(--txt-mid)">
+          What the player saw while a disc was playing: the drive stopped answering,
+          or the drive or the DAC disappeared. Possible causes are a short power
+          supply, a damaged disc or a loose cable. Counters start when the player
+          starts.
+        </p>
+      </details>
+      <details id="advanced-playback">
+        <summary class="card-title" style="cursor:pointer">Advanced playback</summary>
+        <div class="row">
+          <label class="row-label" for="playback-autoplay">Play on insertion</label>
+          <select class="btn-action" id="playback-autoplay">
+            <option value="off">Off</option>
+            <option value="on">On</option>
+          </select>
+        </div>
+        <div class="row">
+          <label class="row-label" for="playback-mode">Read mode</label>
+          <select class="btn-action" id="playback-mode">
+            <option value="continuous">Continuous</option>
+            <option value="recovery">Recovery</option>
+          </select>
+        </div>
+        <div class="row">
+          <label class="row-label" for="playback-gap">Gap treatment</label>
+          <select class="btn-action" id="playback-gap">
+            <option value="mirror">Mirror</option>
+            <option value="silence">Silence</option>
+          </select>
+        </div>
+        <div class="row"><span class="row-label">Active mode</span><span class="row-value" id="playback-active">-</span></div>
+        <div class="row"><span class="row-label">Frames muted</span><span class="row-value" id="playback-muted">0</span></div>
+        <div class="row"><span class="row-label">Frames with C2-interpolated samples</span><span class="row-value" id="playback-c2">Not available</span></div>
+        <p style="padding:10px 12px;font-size:11px;color:var(--txt-mid)">
+          Continuous keeps music moving. Recovery waits to recover more audio.
+          Mirror fills short gaps with preceding audio played backwards; silence mutes them.
+          Changes apply at the next track selection or playback start.
+          Play on insertion starts a disc when you insert it, never one already inside at power-on.
+        </p>
+        <div class="actions">
+          <button class="btn-action full" id="playback-save" onclick="savePlayback()">Save playback settings</button>
+        </div>
+        <div class="row"><span class="row-value" id="playback-message" role="status"></span></div>
+      </details>
     </div>
 
     <!-- Audio -->
@@ -491,36 +584,6 @@ html.light .card-title { background: #d0ccc4; }
       </div>
     </div>
 
-    <details class="card" id="advanced-playback">
-      <summary class="card-title" style="cursor:pointer">Advanced playback</summary>
-      <div class="row">
-        <label class="row-label" for="playback-mode">Read mode</label>
-        <select class="btn-action" id="playback-mode">
-          <option value="continuous">Continuous</option>
-          <option value="recovery">Recovery</option>
-        </select>
-      </div>
-      <div class="row">
-        <label class="row-label" for="playback-gap">Gap treatment</label>
-        <select class="btn-action" id="playback-gap">
-          <option value="mirror">Mirror</option>
-          <option value="silence">Silence</option>
-        </select>
-      </div>
-      <div class="row"><span class="row-label">Active mode</span><span class="row-value" id="playback-active">-</span></div>
-      <div class="row"><span class="row-label">Frames muted</span><span class="row-value" id="playback-muted">0</span></div>
-      <div class="row"><span class="row-label">Frames with C2-interpolated samples</span><span class="row-value" id="playback-c2">Not available</span></div>
-      <p style="padding:10px 12px;font-size:11px;color:var(--txt-mid)">
-        Continuous keeps music moving. Recovery waits to recover more audio.
-        Mirror fills short gaps with preceding audio played backwards; silence mutes them.
-        Changes apply at the next track selection or playback start.
-      </p>
-      <div class="actions">
-        <button class="btn-action full" id="playback-save" onclick="savePlayback()">Save playback settings</button>
-      </div>
-      <div class="row"><span class="row-value" id="playback-message" role="status"></span></div>
-    </details>
-
     <!-- Updates -->
     <div class="card">
       <div class="card-title">Updates</div>
@@ -638,7 +701,64 @@ function tempClass(t) {
 }
 
 /* ── Apply data ──────────────────────────────────────────── */
+function applyPower(p) {
+  const set = (id, n) => {
+    const el = document.getElementById(id);
+    el.textContent = Number(n) || 0;
+    el.className = 'row-value' + (Number(n) > 0 ? ' amber' : '');
+  };
+  p = p || {};
+  // The line of the collapsed section is the Raspberry Pi supply and nothing
+  // else: its state now, then how often it dropped. Playback incidents are not
+  // a measurement of the supply and never change it.
+  const events = Number(p.events) || 0;
+  const dot = document.getElementById('dot-power');
+  const summary = document.getElementById('pw-summary');
+  dot.style.cssText = '';
+  if (!p.available) {
+    dot.className = 'dot dot-unkn';
+    summary.textContent = 'Not available';
+    summary.style.color = 'var(--txt-mid)';
+  } else if (p.low_now) {
+    dot.className = 'dot dot-bad';
+    summary.textContent = 'Low voltage';
+    summary.style.color = 'var(--red)';
+  } else if (events > 0) {
+    dot.className = 'dot';
+    dot.style.cssText = 'background:var(--amber);box-shadow:0 0 5px var(--amber)';
+    summary.textContent = 'OK now · ' + events + (events === 1 ? ' low voltage event' : ' low voltage events');
+    summary.style.color = 'var(--amber)';
+  } else {
+    dot.className = 'dot dot-ok';
+    summary.textContent = 'OK';
+    summary.style.color = 'var(--txt-mid)';
+  }
+  set('pw-events', p.events);
+  set('pw-play', p.during_playback);
+  set('pw-stalls', p.drive_stalls);
+  set('pw-drive-lost', p.drive_lost);
+  set('pw-dac-lost', p.dac_lost);
+  // Collapsed under CD Drive: one line with how many there were.
+  const incidents = (Number(p.drive_stalls) || 0) + (Number(p.drive_lost) || 0) + (Number(p.dac_lost) || 0);
+  const total = document.getElementById('pi-total');
+  total.textContent = incidents > 0 ? incidents : 'None';
+  total.style.color = incidents > 0 ? 'var(--amber)' : 'var(--txt-mid)';
+  const seen = Number(p.events) > 0;
+  document.getElementById('pw-last-row').style.display = seen ? '' : 'none';
+  document.getElementById('pw-play-row').style.display = seen ? '' : 'none';
+  if (seen && p.last_event) {
+    const when = new Date(p.last_event * 1000);
+    const today = when.toDateString() === new Date().toDateString();
+    document.getElementById('pw-last').textContent = p.low_now ? 'now'
+      : when.toLocaleTimeString() + (today ? ' today' : ' ' + when.toLocaleDateString());
+  }
+}
+
+// The LOW POWER marker of the listening page links here: show the section open.
+if (location.hash === '#card-power') document.getElementById('card-power').open = true;
+
 function apply(d) {
+  applyPower(d.power);
   document.getElementById('s-hostname').textContent = d.hostname || '—';
 
   /* Drive */
@@ -940,6 +1060,7 @@ async function loadPlayback() {
     const d = await r.json();
     document.getElementById('playback-mode').value = d.read_mode;
     document.getElementById('playback-gap').value = d.gap_treatment;
+    document.getElementById('playback-autoplay').value = d.autoplay ? 'on' : 'off';
     if (d.effective_read_mode !== d.read_mode)
       document.getElementById('playback-message').textContent = 'Read mode is overridden for this session.';
   } catch (e) {
@@ -956,7 +1077,8 @@ async function savePlayback() {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         read_mode: document.getElementById('playback-mode').value,
-        gap_treatment: document.getElementById('playback-gap').value
+        gap_treatment: document.getElementById('playback-gap').value,
+        autoplay: document.getElementById('playback-autoplay').value === 'on'
       })
     });
     if (!r.ok) throw new Error('Could not save playback settings');

@@ -51,6 +51,8 @@ class CDPlayerState:
     muted: bool = False
     repeat_disc: str = "off"
     repeat_track: str = "off"
+    drive_present: bool = True   # an optical drive is attached; survives reset()
+    power_warning: bool = False  # the supply dropped during the current playback
 
     def reset(self):
         self.state = CDState.IDLE
@@ -97,6 +99,8 @@ class CDPlayerState:
             "muted": self.muted,
             "repeat_disc": self.repeat_disc,
             "repeat_track": self.repeat_track,
+            "drive_present": self.drive_present,
+            "power_warning": self.power_warning,
         }
 
 
