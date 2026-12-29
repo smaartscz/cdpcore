@@ -33,6 +33,7 @@ import metadata
 import player
 import playback_config
 import cdda_source
+import power
 from state import CDState, CDPlayerState, TrackInfo, VALID_REPEAT_MODES, get_state
 
 logging.basicConfig(
@@ -342,6 +343,20 @@ def _refresh_audio_devices(reason: str = "manual", *, select_card_id: str | None
         logger.info(f"[audio] snapshot: {snapshot} (reason={reason})")
         _schedule_broadcast()
 
+    # mpv does not exit when its output device disappears: it stays "playing",
+    # silent, and the reader stalls behind it. Stop the segment ourselves.
+    output = player.active_output()
+    if output and output not in device_ids:
+        logger.error("Audio output %s disappeared during playback; playback stopped", output)
+        power.note("dac_lost")
+        player.stop()
+        state.state = CDState.LOADED if state.disc_id else CDState.IDLE
+        state.elapsed = 0
+        state.buffering = False
+        state.track_number = 0
+        state.track_title = None
+        _schedule_broadcast()
+
     return snapshot
 
 
@@ -361,6 +376,13 @@ async def _audio_reconciliation_loop():
 # ---------------------------------------------------------------------------
 
 _ws_clients: set = set()
+
+
+async def _close_quietly(ws):
+    try:
+        await asyncio.wait_for(ws.close(), timeout=1.5)
+    except Exception:
+        pass
 
 
 async def _broadcast(data: dict):
@@ -386,6 +408,10 @@ async def _broadcast(data: dict):
 
     await asyncio.gather(*(_send(ws) for ws in list(_ws_clients)))
     _ws_clients.difference_update(dead)  # in-place — avoids UnboundLocalError from -= reassignment
+    for ws in dead:
+        # Close it, so the page notices and reconnects instead of waiting on a
+        # socket that will never be written to again.
+        asyncio.ensure_future(_close_quietly(ws))
 
 
 async def _broadcast_state():
@@ -433,6 +459,8 @@ async def startup():
     global _event_loop
     _event_loop = asyncio.get_running_loop()
     await _event_loop.run_in_executor(None, _refresh_audio_devices, "startup")
+    # Watches the supply from its own thread; reads the state, changes nothing.
+    power.start(lambda: get_state().state.value)
 
     # Admin auth status (first-boot welcome handles setup; no auto-init)
     if auth.setup_required():
@@ -461,6 +489,16 @@ async def shutdown():
 # Auto-advance callback (called from player monitor thread when track ends)
 # ---------------------------------------------------------------------------
 
+# How long a drive must have been attached and watched before an empty reading
+# from it arms play on insertion. The reference drives identify a disc 10-16 s
+# after they are attached.
+AUTOPLAY_DRIVE_SETTLE_SECONDS = 30.0
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
 async def _disc_monitor():
     """
     Background task: polls the optical drive to detect disc changes.
@@ -477,6 +515,24 @@ async def _disc_monitor():
     await asyncio.sleep(2)          # let uvicorn finish binding
     loop = asyncio.get_running_loop()
     last_id: Optional[str] = None   # None = no disc / unknown
+    # Autoplay needs a real insertion: the drive was seen empty since the last
+    # load. A disc already inside at startup, or one detected again after a read
+    # error, never starts by itself.
+    seen_empty = False
+    # A drive that has just been attached (power-on, USB or power glitch, replug)
+    # can report "no disc" for some seconds with a disc inside, and a drive being
+    # detached does the same on its way out. Neither is an insertion: an empty
+    # reading only counts once the same drive has been watched for a while, and
+    # is forgotten if the drive turns out to have been re-attached.
+    drive_token: object = _DRIVE_UNKNOWN     # not looked at yet
+    drive_since = _monotonic()
+
+    # Once this drive has read a disc it has settled: from then on an empty
+    # reading is a real removal, whatever the time since it was attached.
+    drive_read_disc = False
+
+    def empty_counts() -> bool:
+        return drive_read_disc or _monotonic() - drive_since >= AUTOPLAY_DRIVE_SETTLE_SECONDS
     pending_read: Optional[asyncio.Future] = None
     pending_read_started: Optional[float] = None
     pending_read_timeout_logged = False
@@ -485,6 +541,37 @@ async def _disc_monitor():
     while True:
         try:
             state = get_state()
+
+            token = cd_reader.drive_instance()
+            if token != drive_token:
+                known = drive_token is not _DRIVE_UNKNOWN
+                drive_token, drive_since, seen_empty = token, _monotonic(), False
+                drive_read_disc = False
+                state.drive_present = token is not None
+                if known:
+                    # The drive went away or another one took its place. Whatever
+                    # was loaded belongs to a drive that is no longer there: drop
+                    # it at once, so the display never shows a disc that cannot
+                    # be played or ejected. A disc in the new drive is read again
+                    # as one that was already inside.
+                    logger.info("Optical drive %s", "connected" if token else "disconnected")
+                    busy = player.drive_busy()
+                    if token is None and (busy or state.state in (CDState.PLAYING, CDState.PAUSED)):
+                        power.note("drive_lost")        # a playback incident
+                    state.reset()
+                    last_id = None
+                    await _broadcast_state()
+                    if busy:
+                        try:
+                            await loop.run_in_executor(None, player.stop)
+                        except Exception as e:
+                            logger.warning(f"Stop after drive change failed: {e}")
+                elif token is None:
+                    logger.info("No optical drive connected")
+                    await _broadcast_state()
+            if token is None:
+                await asyncio.sleep(1)
+                continue
 
             # Resync: a disc-error (stall watchdog), /eject, or /cd/ejected can
             # reset the state to IDLE without this loop knowing. Clear last_id so
@@ -533,6 +620,7 @@ async def _disc_monitor():
                     continue
                 if not present:
                     logger.info("Disc removed (ioctl)")
+                    seen_empty = empty_counts()
                     # Reset state and broadcast before stopping mpv — player.stop()
                     # blocks up to 3 s waiting for the process; doing it in an
                     # executor keeps the event loop (and WS broadcast) responsive.
@@ -543,6 +631,14 @@ async def _disc_monitor():
                         await loop.run_in_executor(None, player.stop)
                     await asyncio.sleep(1)
                     continue
+                # Keep the tray unlocked so the drive's eject button works at once.
+                try:
+                    await _drive_call_async(
+                        loop, "disc monitor tray unlock",
+                        cdda_source.allow_removal, timeout=1.0,
+                    )
+                except Exception as e:
+                    logger.debug(f"Tray unlock error: {e}")
                 # Disc still present: no TOC re-read needed. Poll fast (500 ms)
                 # when stopped (the ioctl is the only removal signal then) so an
                 # eject reaches IDLE near the drive's physical settling floor;
@@ -572,6 +668,7 @@ async def _disc_monitor():
                     await asyncio.sleep(2)
                     continue
                 elif drv in (1, 2): # CDS_NO_DISC / CDS_TRAY_OPEN — confirmed empty
+                    seen_empty = seen_empty or empty_counts()
                     await asyncio.sleep(5)
                     continue
                 # drv == 4 (CDS_DISC_OK) or 0 (unknown) → proceed to read_disc_id()
@@ -665,9 +762,12 @@ async def _disc_monitor():
                     state.repeat_track = "off"
                 state.state = CDState.LOADED
                 state.loading = True
-                await _load_disc_metadata()
+                inserted, seen_empty = seen_empty, False
+                await _load_disc_metadata(
+                    autoplay=inserted and playback_config.get_settings()["autoplay"])
                 state.loading = False
                 last_id = current_id
+                drive_read_disc = True
                 await _broadcast_state()
                 # Hand straight to the fast media-present poll at the top of the
                 # loop instead of falling through to the slow bottom sleep. Without
@@ -698,9 +798,12 @@ async def _disc_monitor():
 
 
 def _on_disc_error():
-    """Called by player monitor thread when mpv exits due to disc error (ejection, read failure)."""
+    """Called by player monitor thread when a segment ends early (ejection, read
+    failure, audio output failure)."""
     state = get_state()
-    if player.get_player_status().get("error") == "drive_stalled":
+    status = player.get_player_status()
+    audio_failed = status.get("stop_cause") == "audio_output"
+    if status.get("error") == "drive_stalled":
         _mark_drive_stalled(state)
         return
     try:
@@ -719,12 +822,15 @@ def _on_disc_error():
     except Exception:
         still_present = False
     if still_present is True:
-        logger.info("Disc read error — disc still present, returning to LOADED")
+        logger.info("%s — disc still present, returning to LOADED",
+                    "Audio output error" if audio_failed else "Playback ended early")
         state.state        = CDState.LOADED
         state.elapsed      = 0
         state.buffering    = False
         state.track_number = 0
         state.track_title  = None
+        if audio_failed:
+            state.error = "audio_output"
     else:
         if still_present is _DRIVE_UNKNOWN:
             logger.warning("Disc presence unknown after read error; resetting to IDLE")
@@ -749,17 +855,21 @@ def _call_local_api(path: str, action_label: str) -> None:
 
 def _on_track_end(finished_track: int):
     """
-    Called by player when a track ends.
+    Called by the player when a track ends.
 
-    mpv advances through tracks automatically, so for mid-disc track changes
-    we only update state (no player.play() call — mpv is already playing the
-    next track).  When repeat modes are active, playback restarts via the
-    local REST API (/play/{n} or /play); otherwise end-of-disc triggers
-    auto-eject via /eject.
+    Mid-disc the segment keeps playing, so only the state moves on to the next
+    track. At the end of the disc the player has already stopped by the time
+    this runs. When repeat modes are active, playback restarts via the local
+    REST API (/play/{n} or /play); otherwise end-of-disc triggers auto-eject
+    via /eject.
+
+    The state itself is not a reliable guide here: a status poll that sees the
+    stopped player first has already moved PLAYING to LOADED, and the end of the
+    disc must still be recorded.
     """
     state = get_state()
-    if state.state != CDState.PLAYING:
-        return
+    if state.state == CDState.IDLE:
+        return                      # disc removed or ejected meanwhile
     if state.repeat_track in ("all", "once"):
         if state.repeat_track == "once":
             state.repeat_track = "off"
@@ -775,7 +885,7 @@ def _on_track_end(finished_track: int):
         _schedule_broadcast()
         return
     ps = player.get_player_status()
-    if ps.get("state") == "play":
+    if ps.get("state") != "stop":
         next_num = int(ps.get("song", 0)) + 1
         logger.info(f"Track {finished_track} ended -> now on track {next_num}")
         state.track_number = next_num
@@ -840,10 +950,23 @@ def get_tracks():
 
 def _sync_player_status(state: CDPlayerState):
     """Sync elapsed time and state from the subprocess player."""
-    if state.state not in (CDState.PLAYING, CDState.PAUSED):
+    state.power_warning = power.playback_warning()
+    if state.state == CDState.IDLE:
         return
 
     ps = player.get_player_status()
+    if state.state == CDState.LOADED:
+        if ps.get("state", "stop") == "stop":
+            return
+        # The player is running although the state says stopped: a status poll
+        # or the end-of-disc callback landed between the two steps of a
+        # transport command and moved the state back. The player is the truth.
+        number = int(ps.get("song", 0)) + 1
+        if number != state.track_number:
+            state.track_number = number
+            track = next((t for t in state.tracks if t.number == number), None)
+            state.track_title = track.title if track else f"Track {number}"
+        state.state = CDState.PLAYING   # refined to PAUSED below
     state.read_errors = int(ps.get("read_errors", 0))
     state.c2_frames = int(ps.get("c2_frames", 0))
     state.c2_available = ps.get("c2_available")
@@ -857,7 +980,7 @@ def _sync_player_status(state: CDPlayerState):
         state.state = CDState.PLAYING
     elif ps_state == "pause":
         state.state = CDState.PAUSED
-    elif ps_state == "stop" and state.state == CDState.PLAYING and not ps.get("finishing"):
+    elif ps_state == "stop" and state.state == CDState.PLAYING:
         state.state = CDState.LOADED
 
     # Physical audio track numbers can have gaps where data tracks are omitted.
@@ -892,6 +1015,7 @@ def _mark_drive_stalled(state) -> None:
     state.track_title  = None
     state.buffering    = False
     state.error        = "drive_stalled"
+    power.note("drive_stalls")
     logger.error("Playback refused: optical drive stalled (drive_stalled)")
     _schedule_broadcast()
 
@@ -1158,8 +1282,39 @@ async def cd_ejected():
     return {"ok": True}
 
 
-async def _load_disc_metadata():
-    """Background task: read TOC + MusicBrainz lookup + cache cover art."""
+def _autoplay():
+    """Start an inserted disc through the same path and checks as /play."""
+    if get_state().state != CDState.LOADED:
+        return                      # the user already acted, or the disc is gone
+    try:
+        play_from_start()
+        logger.info("Autoplay: disc started")
+    except HTTPException as exc:
+        logger.warning("Autoplay: not started (%s)", exc.detail)
+    except Exception:
+        logger.exception("Autoplay: failed")
+
+
+async def _itunes_cover(state, disc_id, loop):
+    """Cover art from the iTunes search (free, no key needed), cached like any other."""
+    itunes_url = await loop.run_in_executor(
+        None, metadata.fetch_itunes_cover_url, state.artist, state.album
+    )
+    if itunes_url and state.disc_id == disc_id:
+        state.cover_url = itunes_url
+        local = await loop.run_in_executor(
+            None, metadata.fetch_and_cache_cover, itunes_url, disc_id
+        )
+        if local and state.disc_id == disc_id:
+            state.cover_local_path = str(local)
+
+
+async def _load_disc_metadata(autoplay: bool = False):
+    """Background task: read TOC + MusicBrainz lookup + cache cover art.
+
+    With autoplay, playback starts as soon as the drive work here is done;
+    titles and cover arrive while the first track is already playing.
+    """
     state = get_state()
     state.read_errors = state.c2_frames = 0
     state.c2_available = None
@@ -1189,6 +1344,12 @@ async def _load_disc_metadata():
         state.c2_available = None
         logger.info("Disc-load C2 probe unavailable: %s", exc)
 
+    if autoplay and toc:
+        state.disc_id = disc_id or "unknown"
+        state.tracks = [TrackInfo(n, f"Track {n}", d) for n, d in toc]
+        state.loading = False
+        loop.run_in_executor(None, _autoplay)
+
     if not disc_id:
         logger.error("Could not read disc ID; proceeding without metadata")
         state.disc_id = "unknown"
@@ -1200,6 +1361,10 @@ async def _load_disc_metadata():
 
     # MusicBrainz lookup
     mb_data = await loop.run_in_executor(None, metadata.lookup_disc, disc_id)
+    if state.disc_id != disc_id:
+        logger.info("Disc removed during metadata lookup; result discarded")
+        state.loading = False
+        return
     if mb_data:
         state.album     = mb_data.get("album", "Unknown Album")
         state.artist    = mb_data.get("artist", "Unknown Artist")
@@ -1214,12 +1379,17 @@ async def _load_disc_metadata():
         elif toc:
             state.tracks = [TrackInfo(n, f"Track {n}", d) for n, d in toc]
 
+        local = None
         if state.cover_url:
             local = await loop.run_in_executor(
                 None, metadata.fetch_and_cache_cover, state.cover_url, disc_id
             )
-            if local:
+            if local and state.disc_id == disc_id:
                 state.cover_local_path = str(local)
+        if not local and state.disc_id == disc_id:
+            # The Cover Art Archive has no image for many releases it knows.
+            state.cover_url = None
+            await _itunes_cover(state, disc_id, loop)
     else:
         # MusicBrainz had no match — try GnuDB (CDDB) as fallback
         gnudb_data = None
@@ -1227,6 +1397,10 @@ async def _load_disc_metadata():
             gnudb_data = await loop.run_in_executor(
                 None, metadata.lookup_disc_gnudb, cddb_info
             )
+            if state.disc_id != disc_id:
+                logger.info("Disc removed during metadata lookup; result discarded")
+                state.loading = False
+                return
 
         if gnudb_data:
             state.album  = gnudb_data.get("album", "Unknown Album")
@@ -1242,40 +1416,21 @@ async def _load_disc_metadata():
             elif toc:
                 state.tracks = [TrackInfo(n, f"Track {n}", d) for n, d in toc]
 
-            # Fetch cover art from iTunes (free, no key needed)
-            itunes_url = await loop.run_in_executor(
-                None, metadata.fetch_itunes_cover_url, state.artist, state.album
-            )
-            if itunes_url:
-                state.cover_url = itunes_url
-                local = await loop.run_in_executor(
-                    None, metadata.fetch_and_cache_cover, itunes_url, disc_id
-                )
-                if local:
-                    state.cover_local_path = str(local)
+            await _itunes_cover(state, disc_id, loop)
         else:
             state.album  = "Unknown Album"
             state.artist = "Unknown Artist"
             if toc:
                 state.tracks = [TrackInfo(n, f"Track {n}", d) for n, d in toc]
 
+    current = next((t for t in state.tracks if t.number == state.track_number), None)
+    if current:                     # already playing: replace the generic title
+        state.track_title = current.title
     state.loading = False
     logger.info(
         f"Disc loaded: '{state.album}' by '{state.artist}' "
         f"({len(state.tracks)} tracks)"
     )
-
-    if state.state == CDState.LOADED and state.tracks:
-        def _trigger_autoplay():
-            import urllib.request
-            try:
-                req = urllib.request.Request("http://127.0.0.1:8000/play", method="POST")
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    logger.info("Auto-play triggered via API (HTTP %s)", resp.status)
-            except Exception as exc:
-                logger.warning("Auto-play API call failed: %s", exc)
-
-        await loop.run_in_executor(None, _trigger_autoplay)
 
 
 # ---------------------------------------------------------------------------
@@ -1675,7 +1830,7 @@ def system_page():
 
 @app.get("/system/info")
 def system_info_endpoint():
-    return system_info.get_system_info()
+    return {**system_info.get_system_info(), "power": power.snapshot()}
 
 
 @app.get("/system/playback/config")

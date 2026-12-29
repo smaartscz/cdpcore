@@ -1,5 +1,6 @@
 """CDDA segments streamed into mpv's raw PCM stdin; control through JSON IPC."""
 import atexit
+import collections
 import json
 import logging
 import os
@@ -10,13 +11,18 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from cdda_source import Drive, DriveTimeout, Lookahead, PipeWriter, SalvageReader, Toc, FPS
+from cdda_source import Drive, DriveTimeout, Lookahead, PipeWriter, SalvageReader, Toc, FPS, FRAME
 
 logger = logging.getLogger(__name__)
 CDROM_DEVICE = "/dev/cdrom"
 ALSA_DEVICE = os.environ.get("ALSA_DEVICE", "hw:0,0")
 _IPC_SOCK = Path(os.environ.get("CD_CACHE_DIR", "/var/cache/cd-player")) / "mpv.sock"
 COLD_START_TOC_TIMEOUT = 15.0
+START_RESERVE_WAIT = 10.0     # s to fill the two-second reserve before the sound starts
+DAC_WAKE_SILENCE = 0.25       # s of silence that wake the DAC; fits a pipe buffer
+DAC_WAKE_SETTLE = 1.2         # s from the wake-up's start to the first music, at least
+DAC_WAKE_TIMEOUT = 3.0        # s before a wake-up that hangs is killed
+DAC_WARM_WINDOW = 3.0         # s after a stream closes in which the DAC needs no wake-up
 
 
 def _aplay_device(hw_device):
@@ -38,7 +44,6 @@ class CDPlayer:
         self._toc, self._plan = None, []
         self._current_track = self._total_tracks = 0
         self._paused = self._starting = self._cold_start_pending = False
-        self._finishing = False
         self._mpv_generation = self._request_revision = 0
         self._track_elapsed = self._track_start = self._segment_started = 0.0
         self._last_pos = self._startup_error = None
@@ -47,6 +52,12 @@ class CDPlayer:
         self._cleanup_done.set()
         self._mode, self._gap_treatment = "continuous", "mirror"
         self._disc_c2 = None
+        self._stop_cause = None
+        self._output = None
+        self._mpv_log = collections.deque(maxlen=20)
+        self._start_marks = {}
+        self._wake_lock = threading.Lock()
+        self._dac_warm = None   # (output, time its last stream closed or its wake-up ended)
         try:
             import audio_config
             self._volume = audio_config.get_volume()
@@ -103,6 +114,8 @@ class CDPlayer:
                 self._current_track, self._total_tracks = track_number, total_tracks
                 self._paused, self._starting, self._cold_start_pending = False, True, True
                 self._startup_error, self._last_pos = None, None
+                self._stop_cause = None
+                self._output = alsa_device
                 self._track_start, self._track_elapsed = time.monotonic(), 0.0
                 self._segment_started = self._track_start
             threading.Thread(target=self._start_segment, args=(generation, cdrom_device, alsa_device),
@@ -136,7 +149,9 @@ class CDPlayer:
                 with self._lock:
                     if generation != self._mpv_generation:
                         return
+            wake = self._start_dac_wake(alsa_device)
             toc = Toc.read(device)
+            marks = self._start_marks = {"toc": time.monotonic() - self._segment_started}
             while True:
                 with self._lock:
                     if generation != self._mpv_generation:
@@ -166,6 +181,7 @@ class CDPlayer:
                         stale = generation != self._mpv_generation or revision != self._request_revision
                     if stale or reader.error or reader.finished.is_set():
                         break
+                marks["pcm"] = time.monotonic() - self._segment_started
                 with self._lock:
                     stale = generation != self._mpv_generation or revision != self._request_revision
                     if not stale and reader.first_pcm.is_set() and not reader.error:
@@ -183,6 +199,24 @@ class CDPlayer:
                     continue
                 if reader.error:
                     raise reader.error
+                # Sound starts with the reserve full. A drive that has just spun
+                # up can deliver its first seconds slower than they play; fed
+                # audio as it arrives, the player would run dry right after the
+                # first notes. Bounded, so a struggling drive still starts.
+                limit = time.monotonic() + START_RESERVE_WAIT
+                while (la.frames < la.min and not la.closed and not reader.error
+                       and not reader.finished.is_set() and time.monotonic() < limit):
+                    with self._lock:
+                        if generation != self._mpv_generation:
+                            return
+                    time.sleep(0.02)
+                # The wake-up ran while the disc was being read; the music waits
+                # for it to release the output and for the DAC to lock.
+                while wake and (wake[0].is_alive() or time.monotonic() < wake[1]):
+                    with self._lock:
+                        if generation != self._mpv_generation:
+                            return
+                    time.sleep(0.02)
                 with self._lock:
                     if generation != self._mpv_generation:
                         return
@@ -194,6 +228,56 @@ class CDPlayer:
             with self._lock:
                 if generation == self._mpv_generation:
                     self._startup_error = exc
+
+    def _dac_cold(self, alsa_device):
+        with self._lock:
+            warm = self._dac_warm
+        return not warm or warm[0] != alsa_device or time.monotonic() - warm[1] > DAC_WARM_WINDOW
+
+    def _start_dac_wake(self, alsa_device):
+        """Start the wake-up if the DAC needs one: (thread, earliest time for the music)."""
+        if not self._dac_cold(alsa_device):
+            return None
+        thread = threading.Thread(target=self._wake_dac, args=(alsa_device,), daemon=True, name="dac-wake")
+        thread.start()
+        return thread, time.monotonic() + DAC_WAKE_SETTLE
+
+    def _wake_dac(self, alsa_device):
+        """Play a moment of silence so the DAC is locked before the music.
+
+        A DAC that was just switched on or connected changes its clock on the
+        first stream it gets and mutes its output while it locks: the first
+        notes of the disc were lost in that mute. The silence goes out at once
+        through aplay, on the same output and at the same rate as the music,
+        while the disc is being read and mpv is still starting (mpv takes well
+        over a second to start on the appliance, aplay a few milliseconds). The
+        music's own stream is not touched.
+        """
+        with self._wake_lock:
+            if not self._dac_cold(alsa_device):
+                return
+            started, code = time.monotonic(), None
+            cmd = ["aplay", "-q", "-D", _aplay_device(alsa_device), "-t", "raw",
+                   "-f", "S16_LE", "-r", "44100", "-c", "2", "-"]
+            try:
+                proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, bufsize=0)
+            except OSError as exc:
+                logger.warning("cdda: DAC wake-up could not start: %s", exc)
+                return
+            try:
+                proc.stdin.write(bytes(int(DAC_WAKE_SILENCE * FPS) * FRAME))
+                proc.stdin.close()
+                code = proc.wait(timeout=DAC_WAKE_TIMEOUT)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait()
+            if code == 0:
+                with self._lock:
+                    self._dac_warm = (alsa_device, time.monotonic())
+                logger.info("cdda: DAC woken on %s in %.2fs", alsa_device, time.monotonic() - started)
+            else:
+                logger.warning("cdda: DAC wake-up on %s failed (exit %s)", alsa_device, code)
 
     def pause(self):
         with self._lock:
@@ -252,6 +336,12 @@ class CDPlayer:
         with self._lock:
             return self._cold_start_pending or self._mpv_running()
 
+    @property
+    def active_output(self):
+        """ALSA device of the running segment, or None when nothing plays."""
+        with self._lock:
+            return self._output if self._cold_start_pending or self._mpv_running() else None
+
     def is_playing(self):
         return self.drive_busy and not self.is_paused()
 
@@ -288,7 +378,11 @@ class CDPlayer:
             self._last_pos = pos
             if pos > 0:
                 if self._starting:
-                    logger.info("cdda: first audio after %.2fs", time.monotonic() - self._segment_started)
+                    marks, la = self._start_marks, self._lookahead
+                    logger.info("cdda: first audio after %.2fs (contents read %.2fs, first PCM %.2fs, "
+                                "position %.2fs, buffer %s fr)",
+                                time.monotonic() - self._segment_started, marks.get("toc", -1),
+                                marks.get("pcm", -1), float(pos), la.frames if la else None)
                 self._starting, self._cold_start_pending = False, False
         for previous in callbacks:
             with self._lock:
@@ -313,7 +407,7 @@ class CDPlayer:
                     "c2_frames": stats.get("c2_frames", 0),
                     "c2_available": reader.c2_available if reader else None,
                     "read_mode": self._mode, "gap_treatment": self._gap_treatment,
-                    "finishing": self._finishing or (not running and self._mpv_proc is not None),
+                    "stop_cause": self._stop_cause,
                     "error": "drive_stalled" if isinstance(self._startup_error, DriveStallError) else None}
 
     def _mpv_running(self):
@@ -350,14 +444,34 @@ class CDPlayer:
                "--cache=yes", "--cache-secs=1", f"--volume={self._volume}",
                f"--mute={'yes' if self._muted else 'no'}",
                *resample_args,
-               f"--input-ipc-server={_IPC_SOCK}", "--really-quiet", "-"]
-        return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, bufsize=0)
+               f"--input-ipc-server={_IPC_SOCK}", "--quiet", "--msg-level=all=warn", "-"]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, bufsize=0)
+        lines = self._mpv_log = collections.deque(maxlen=20)
+        threading.Thread(target=self._drain_mpv_log, args=(proc.stdout, lines),
+                         daemon=True, name="mpv-log").start()
+        return proc
+
+    @staticmethod
+    def _drain_mpv_log(stream, lines):
+        """Keep mpv's last warnings. Always drained, so mpv never blocks on a full pipe."""
+        try:
+            with stream:
+                while chunk := stream.readline(4096):
+                    text = chunk.decode("utf-8", "replace").strip()
+                    if text:
+                        lines.append(text[:300])
+        except (OSError, ValueError):
+            pass
 
     def _stop_mpv(self):
         with self._lock:
             proc, reader, writer = self._mpv_proc, self._reader, self._writer
+            la, lines = self._lookahead, self._mpv_log
             generation = self._mpv_generation
+            if self._proc_running(proc) and writer is not None and writer.ident is not None:
+                # Its stream is open until now: the DAC stays locked for the next start.
+                self._dac_warm = (self._output, time.monotonic())
             self._mpv_generation += 1
             self._mpv_proc = self._reader = self._writer = self._lookahead = None
             self._current_track = 0
@@ -366,6 +480,10 @@ class CDPlayer:
             self._plan = []
         with self._ipc_lock:
             ipc, self._ipc_sock = self._ipc_sock, None
+        if la is not None:
+            # The first wait is the start itself; any other is a gap in the sound.
+            logger.info("cdda: segment closed: player waited for audio %s time(s), %.2fs in all; mpv: %s",
+                        la.underruns, la.underrun_time, " | ".join(list(lines)) or "nothing reported")
         if reader:
             reader.stop()
         if proc or reader:
@@ -434,30 +552,62 @@ class CDPlayer:
                 if reader.finished.is_set() and writer.frames_written == sum(s.end_lba - s.start_lba for s in plan):
                     self._finish_segment(generation, last=plan[-1].track)
                 else:
-                    self._finish_segment(generation)
+                    self._finish_segment(generation, eof=bool(eof))
                 return
             time.sleep(0.2)
 
-    def _finish_segment(self, generation, last=None):
+    def _diagnose_stop(self, eof=False, cause=None):
+        """Log why a segment ended early and return the failing side.
+
+        A reader error is the drive's. mpv exiting by itself with a healthy
+        reader is the audio output's. Anything else stays "unknown", unless
+        the caller already knows the cause.
+        """
+        with self._lock:
+            reader, proc, writer = self._reader, self._mpv_proc, self._writer
+            plan, position, track = list(self._plan), self._last_pos, self._current_track
+            lines = self._mpv_log
+        error = reader.error if reader else None
+        code = proc.poll() if proc else None
+        if cause:
+            pass
+        elif error:
+            cause = "drive"
+        elif code is not None and not eof:
+            cause = "audio_output"
+        else:
+            cause = "unknown"
+        if cause == "audio_output":
+            time.sleep(0.1)  # let the log thread collect mpv's last lines
+        stats = reader.snapshot() if reader else {}
+        logger.error(
+            "Playback ended early: cause=%s track=%s position=%s mpv_exit=%s eof=%s reader_error=%r "
+            "reader_finished=%s writer_error=%r frames=%s/%s reads=%s failures=%s muted=%s mpv_log=%s",
+            cause, track, "none" if position is None else f"{float(position):.1f}s",
+            "running" if code is None else code, eof, error,
+            reader.finished.is_set() if reader else None, getattr(writer, "error", None),
+            getattr(writer, "frames_written", 0), sum(s.end_lba - s.start_lba for s in plan),
+            stats.get("reads"), stats.get("failures"), stats.get("unreadable_frames"),
+            " | ".join(list(lines)) or "empty")
+        return cause
+
+    def _finish_segment(self, generation, last=None, eof=False):
         # Serialize the final generation check and callback with new starts.
         # Callbacks may stop the player themselves, hence the reentrant lock.
         with self._start_lock:
             with self._lock:
                 if generation != self._mpv_generation:
                     return
-                self._finishing = True
-            try:
-                if last is not None:
-                    self._stop_mpv()
-                    if self._on_track_end:
-                        self._on_track_end(last)
-                elif self._on_disc_error:
-                    self._on_disc_error()
-                else:
-                    self._stop_mpv()
-            finally:
-                with self._lock:
-                    self._finishing = False
+            if last is not None:
+                self._stop_mpv()
+                if self._on_track_end:
+                    self._on_track_end(last)
+                return
+            self._stop_cause = self._diagnose_stop(eof)
+            if self._on_disc_error:
+                self._on_disc_error()
+            else:
+                self._stop_mpv()
 
     def _report_stall(self, generation):
         with self._start_lock:
@@ -465,6 +615,7 @@ class CDPlayer:
                 if generation != self._mpv_generation:
                     return
             logger.error("Drive stalled: reader stopped answering; tearing segment down")
+            self._stop_cause = self._diagnose_stop(cause="drive")
             self._stop_mpv()
             self._startup_error = DriveStallError("drive_stalled")
             if self._on_disc_error:
@@ -569,6 +720,10 @@ def setup_player(on_track_end_callback: Callable[[int], None],
 
 def drive_busy() -> bool:
     return _player.drive_busy
+
+
+def active_output() -> Optional[str]:
+    return _player.active_output
 
 
 def cold_start_pending() -> bool:

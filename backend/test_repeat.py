@@ -278,12 +278,12 @@ class RepeatEndOfDiscRaceTests(unittest.TestCase):
             # Simulate mpv exiting before _monitor_mpv wakes up
             procs[0].terminated = True
 
-            # Concurrent GET /status poll runs _sync_player_status
+            # Concurrent GET /status poll runs _sync_player_status and may move state to LOADED
             main._sync_player_status(state)
-            self.assertTrue(p.get_status()["finishing"])
-            self.assertEqual(state.state, state_mod.CDState.PLAYING)
+            self.assertEqual(state.state, state_mod.CDState.LOADED)
 
-            # Now _monitor_mpv detects EOF and invokes _finish_segment -> _on_track_end
+            # _monitor_mpv detects EOF and invokes _finish_segment -> _on_track_end,
+            # which must still trigger repeat even though the poll already moved state to LOADED.
             p.set_on_track_end(main._on_track_end)
             with mock.patch.object(main, "_call_local_api") as call_api, \
                  mock.patch.object(main, "_schedule_broadcast"):
@@ -291,7 +291,6 @@ class RepeatEndOfDiscRaceTests(unittest.TestCase):
 
             call_api.assert_called_once()
             self.assertEqual(call_api.call_args[0][0], "/play")
-            self.assertFalse(p.get_status()["finishing"])
 
 
 if __name__ == "__main__":
